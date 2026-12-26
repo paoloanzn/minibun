@@ -7,6 +7,7 @@
 #include "../target_program/threads.h"
 #include "page_restoring.h"
 
+#include <mach/mach.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -109,12 +110,22 @@ static void store_page(struct frozen_memory *f, void *packer, const struct mappi
   a->size += size;
   end_archive(a);
 }
-/** Compresses a page that was evicted before. Returns 0 if it wasn't. */
-static int store_page_again(struct frozen_memory *f, void *packer, uint64_t address) {
+static void insert_entry(struct archive *a, uint64_t index, uint64_t address) {
+  const uint64_t later = a->count - index;
+  memmove(&a->entries[index + 1], &a->entries[index], (later + 1) * sizeof *a->entries); // with the end
+  memmove(&a->hashes[index + 1], &a->hashes[index], later * sizeof *a->hashes);
+  memmove(&a->sizes[index + 1], &a->sizes[index], later * sizeof *a->sizes);
+  a->entries[index] = make_entry(address, 1, a->size);
+  a->hashes[index] = 0;
+  a->sizes[index] = 0;
+  a->count++;
+}
+/** Compresses a page that may have been evicted before. */
+static void store_page_again(struct frozen_memory *f, void *packer, uint64_t address) {
   const uint8_t *page = (const uint8_t *)address;
   struct archive *a = &f->archive;
   struct entry *e = first_entry(a, address / PAGE);
-  if (e->page != address / PAGE) return 0;
+  if (e->page != address / PAGE) insert_entry(a, (uint64_t)(e - a->entries), address);
   uint64_t index = (uint64_t)(e - a->entries);
   uint64_t hash = hash_page(page, f->hash_seed);
   if (!a->sizes[index] || hash != a->hashes[index]) {
@@ -128,7 +139,6 @@ static int store_page_again(struct frozen_memory *f, void *packer, uint64_t addr
     a->hashes[index] = hash;
   }
   e->restored = 0;
-  return 1;
 }
 
 static void free_archive(struct archive *a) {
@@ -161,7 +171,7 @@ static uint64_t max_pages(void) {
 /** Pages that have changed leave holes, and there is room for more pages than there turned out to be. So once these add
  *  up, everything moves to a new archive. */
 static void fill_holes(struct archive *a) {
-  enum { HOLES_SHARE = 8, LISTS = 3, SPARE = 4 }; // at most one part in this many of the data
+  enum { HOLES_SHARE = 8, LISTS = 3, SPARE = 64 }; // at most one part in this many of the data
   uint64_t used = 0;
   for (uint64_t i = 0; i < a->count; i++) used += a->sizes[i];
   struct archive tidy;
@@ -232,7 +242,7 @@ static void store_range(struct frozen_memory *f, struct pass *p, const struct ma
     uint64_t page = part->start + i * PAGE;
     if (!(p->map->pages[i] & PAGE_PRIVATE)) continue;
     int stored = has_room(&f->archive);
-    if (stored && p->again) stored = store_page_again(f, p->packer, page);
+    if (stored && p->again) store_page_again(f, p->packer, page);
     else if (stored) store_page(f, p->packer, part, page);
     if (!stored) p->map->pages[i] |= PAGE_STAYS; // nobody has a copy
   }
@@ -395,6 +405,10 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   free_archive(&f->previous);
   if (f->frozen) fill_holes(&f->archive);
   discard((uint64_t)f->scratch, SCRATCH_SIZE);
+  task_vm_info_data_t info = {0};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+  LOG("@r", "resident", 0, 0, info.resident_size >> 10, info.internal >> 10, info.external >> 10);
   LOG("@p", "us", 0, 0, t_map / 1000, t_stop / 1000, t_pause / 1000);
   LOG("@p", "evict", n_pause, n_batch, t_evict / 1000, f->region_count, f->restored_pages);
   LOG("@f",

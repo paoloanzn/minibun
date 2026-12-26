@@ -32,8 +32,8 @@ __attribute__((used, section("__TEXT,__minibun"))) static const volatile struct 
   char names[NAMES_SIZE]; // of the functions that we import
 } header = {.magic = {'m', 'i', 'n', 'i', 'b', 'u', 'n', '1'}};
 
-extern HIDDEN uint64_t imports[] __asm("section$start$__DATA_CONST$__got");
-extern HIDDEN uint64_t imports_end[] __asm("section$end$__DATA_CONST$__got");
+extern HIDDEN uint64_t imports[] __asm("section$start$__DATA$__got");
+extern HIDDEN uint64_t imports_end[] __asm("section$end$__DATA$__got");
 
 const uint8_t *program_header(void) { return minibun_image + header.program; }
 int is_program_known(void) { return header.known != 0; }

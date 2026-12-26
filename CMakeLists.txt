@@ -68,7 +68,7 @@ else()
   # A dynamic library, which the patcher takes apart.
   set(LAYOUT "")
   set(FREESTANDING -O2 -fvisibility=hidden -fno-stack-protector -fno-asynchronous-unwind-tables)
-  set(RUNTIME_LINK -dynamiclib -Wl,-fixup_chains)
+  set(RUNTIME_LINK -dynamiclib -Wl,-fixup_chains,-no_data_const)
 endif()
 function(add_patcher PATCHER)
   set(RUNTIME ${PATCHER}-runtime)

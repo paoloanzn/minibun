@@ -6,6 +6,7 @@
 #include "page_eviction.h"
 #include "page_restoring.h"
 
+#include <mach/mach.h>
 #include <stdint.h>
 #include <stdnoreturn.h>
 
@@ -88,6 +89,10 @@ static void freeze_again(struct detector *d) {
   uint64_t before = cpu_ns();
   freeze();
   drop_code(); // it costs little on top
+  task_vm_info_data_t info = {0};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+  LOG("@r", "dropped", 0, 0, info.resident_size >> 10, info.internal >> 10, info.external >> 10);
   d->credit_ns -= (long)(cpu_ns() - before);
   d->last_freeze = now_ns();
 }
