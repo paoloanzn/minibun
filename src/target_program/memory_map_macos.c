@@ -174,6 +174,46 @@ void drop_clean_pages(const struct memory_map *map) {
     protect(c->range.start, size, (uint32_t)c->protection);
   }
 }
+#ifdef TRACE
+static uint64_t probe_resident(void) {
+  task_vm_info_data_t info = {0};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
+  return info.resident_size;
+}
+void probe_regions(const struct memory_map *);
+void probe_regions(const struct memory_map *map) {
+  static int calls;
+  const struct mac_memory_map *m = (const struct mac_memory_map *)map;
+  region_info info;
+  mach_vm_size_t size = 0;
+  if (++calls != 8) return;
+  drop_code();
+  LOG("@q", "all", 0, 0, probe_resident() >> 10, 0, 0);
+  for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
+    const struct range r = {at, at + size};
+    if (info.is_submap || !info.protection) continue;
+    uint64_t here = (uint64_t)&info;
+    if ((here >= r.start && here < r.end) || ((uint64_t)map >= r.start && (uint64_t)map < r.end) ||
+        is_part_of(&m->needed, r) || (r.start < (uint64_t)minibun_image_end && r.end > (uint64_t)minibun_image)) {
+      LOG("@q", "skipped", at, info.user_tag, size >> 10, info.protection, info.max_protection);
+      continue;
+    }
+    uint64_t before = probe_resident();
+    if (mach_vm_protect(mach_task_self(), at, size, FALSE, VM_PROT_NONE)) {
+      LOG("@q", "refused", at, info.user_tag, size >> 10, info.protection, info.max_protection);
+      continue;
+    }
+    if (mach_vm_protect(mach_task_self(), at, size, FALSE, info.protection))
+      LOG("@q", "broken", at, info.user_tag, size >> 10, info.protection, info.max_protection);
+    uint64_t after = probe_resident();
+    if (after < before)
+      LOG("@q", info.external_pager ? "file" : "anonymous", at, info.user_tag, (before - after) >> 10, info.protection,
+          info.max_protection);
+  }
+  LOG("@q", "end", 0, 0, probe_resident() >> 10, 0, 0);
+}
+#endif
 /** What to do with pages. */
 enum fate { STAYS, CAN_BE_READ_AGAIN, CAN_BE_EVICTED };
 static int add_pages(struct mac_memory_map *m, struct range part, const region_info *info, enum fate fate) {

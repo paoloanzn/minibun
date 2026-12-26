@@ -36,6 +36,7 @@ jobs:
           cc -w -O2 ../probe/pages.c -o pages; low=999999; for k in $(seq 25); do sudo ./pages $a detail > p.txt; r=$(awk "/^resident/ {print \$2; exit}" p.txt); if [ "$r" -lt $low ]; then low=$r; cp p.txt pages.txt; fi; sleep 0.13; done; head -40 pages.txt; echo "== pages"; grep "^  " pages.txt | cut -c1-100 | head -120; vmmap $a | grep -v "SM=COW.*\(dylib\|OBJC\)" | cut -c1-140 | grep "K " | grep -v "0K *0K *0K " | head -80
           sudo atos -p $a $(grep "^@t" log | awk '{print "0x"$5}' | sort -u) > names 2>&1; grep "^@t" log | awk '{print "0x"$5}' | sort -u | paste -d' ' - names | cut -c1-110 > map
           vmmap $a > maps 2>/dev/null; kill $a
+          grep '^@q' log
           awk 'NR==FNR {k=$1; $1=""; n[k]=$0; next} /^@t/ {print $1, $2, $3, $4, n["0x"$5]; next} {print}' map log > full; awk '$1=="@t" {if ($2-l>5) print "@t", $2, "touches"; l=$2; next} {print}' full | cat - samples | sort -s -n -k2,2 | grep -v '^@p' | head -230; echo '== touches'; grep '^@t' full | tail -150
           atos -o /usr/lib/libSystem.B.dylib 0 >/dev/null 2>&1; image=$(vmmap $$ >/dev/null 2>&1; true)
   hang:
