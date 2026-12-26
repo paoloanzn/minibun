@@ -87,6 +87,7 @@ static void go_to_sleep(struct detector *d, uint64_t now) {
 static void freeze_again(struct detector *d) {
   uint64_t before = cpu_ns();
   freeze();
+  drop_code(); // it costs little on top
   d->credit_ns -= (long)(cpu_ns() - before);
   d->last_freeze = now_ns();
 }

@@ -36,8 +36,32 @@ jobs:
           cc -w -O2 ../probe/pages.c -o pages; sudo ./pages $a detail > pages.txt; head -40 pages.txt; echo "== pages"; grep "^  " pages.txt | cut -c1-100 | head -120; vmmap $a | grep -v "SM=COW.*\(dylib\|OBJC\)" | cut -c1-140 | grep "K " | grep -v "0K *0K *0K " | head -80
           sudo atos -p $a $(grep "^@t" log | awk '{print "0x"$5}' | sort -u) > names 2>&1; grep "^@t" log | awk '{print "0x"$5}' | sort -u | paste -d' ' - names | cut -c1-110 > map
           vmmap $a > maps 2>/dev/null; kill $a
-          awk 'NR==FNR {k=$1; $1=""; n[k]=$0; next} /^@t/ {print $1, $2, $3, $4, n["0x"$5]; next} {print}' map log | head -260
+          awk 'NR==FNR {k=$1; $1=""; n[k]=$0; next} /^@t/ {print $1, $2, $3, $4, n["0x"$5]; next} {print}' map log > full; grep -v '^@t' full | tail -120; echo '== touches'; grep '^@t' full | tail -150
           atos -o /usr/lib/libSystem.B.dylib 0 >/dev/null 2>&1; image=$(vmmap $$ >/dev/null 2>&1; true)
+  hang:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, bun: 1.2.23, programs: http mixed subprocesses}
+          - {os: macos-26, bun: 1.5.0, programs: buffers http mixed}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: Build
+        run: cmake -S . -B build -G Ninja -DBUNS= && cmake --build build --target minibun minibun-eager
+      - name: Hang
+        run: |
+          cd build; hung=0
+          for p in ${{ matrix.programs }}; do bun build --compile ../tests/programs/$p.js --outfile s-$p >/dev/null; ./minibun-eager s-$p e-$p; done
+          for round in $(seq 8); do for p in ${{ matrix.programs }}; do
+            ./e-$p > out 2>&1 & a=$!; for i in $(seq 120); do sleep 0.1; kill -0 $a 2>/dev/null || break; done
+            if kill -0 $a 2>/dev/null; then echo "@@ $round $p hung"; hung=$((hung+1)); tail -3 out | cut -c1-200; if [ $hung -lt 4 ]; then sudo lldb -p $a --batch -o "bt all" -o "image list -o e-$p" 2>&1 | tail -n +10 | cut -c1-140 | head -150; fi; kill -9 $a; else echo "@@ $round $p fine"; fi
+          done; done
   test:
     strategy:
       fail-fast: false
