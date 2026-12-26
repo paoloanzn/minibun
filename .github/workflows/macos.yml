@@ -52,6 +52,9 @@ jobs:
           cc -O2 idle.c -o same "${flags[@]}" || true
           otool -L same | tail -n +2 | wc -l
           ./bare & a=$!; ./same & b=$!; ./stock > o1 & c=$!; ./patched > o2 & d=$!
-          sleep 10; ./use "C program" $a "C, same libraries" $b "Bun" $c "Bun, patched" $d; sleep 2; ./use "C program" $a "C, same libraries" $b "Bun" $c "Bun, patched" $d
-          for p in $b $d; do echo "== $p"; vmmap -summary $p | sed -n '/^REGION TYPE/,/^TOTAL/p' | awk '$3 != "0K"' | cut -c1-80; done
+          cc -O2 ../probe/pages.c -o pages
+          sleep 10; ./use "C program" $a "C, same libraries" $b "Bun" $c "Bun, patched" $d
+          for p in $a $c $d; do echo "== $p"; sudo ./pages $p; done
+          echo "== detail stock"; sudo ./pages $c detail | grep "^  " | grep -v "tag 240" | awk '{print $2,$3,$4,$NF}' | sort | uniq -c | sort -rn | head -60
+          echo "== detail patched"; sudo ./pages $d detail | grep "^  " | cut -c1-110 | head -150
           kill $a $b $c $d
