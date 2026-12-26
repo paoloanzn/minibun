@@ -177,6 +177,14 @@ static uint64_t probe_resident(void) {
   return info.resident_size;
 }
 void probe_regions(const struct memory_map *);
+struct probe {
+  struct range r;
+  int *kernel;
+};
+static void probe_kernel(const struct segment_command_64 *s, uint64_t start, void *c) {
+  const struct probe *p = c;
+  if (is_changeable(s) && PAGE_DOWN(start) < p->r.end && PAGE_UP(start + s->vmsize) > p->r.start) *p->kernel = 1;
+}
 void probe_regions(const struct memory_map *map) {
   static int calls;
   const struct mac_memory_map *m = (const struct mac_memory_map *)map;
@@ -205,6 +213,27 @@ void probe_regions(const struct memory_map *map) {
     if (after < before)
       LOG("@q", info.external_pager ? "file" : "anonymous", at, info.user_tag, (before - after) >> 10, info.protection,
           info.max_protection);
+  }
+  // page by page in what is needed, except by us
+  for (uint32_t i = 0; i < m->needed.count; i++) {
+    const struct range r = m->needed.list[i];
+    uint64_t before = probe_resident();
+    int bad = 0;
+    int kernel = 0;
+    for_each_segment(kernel_library, probe_kernel, &(struct probe){r, &kernel});
+    if (!kernel) {
+      for (uint64_t page = r.start; page < r.end; page += PAGE) {
+        mach_vm_address_t at = page;
+        next_mapping(&at, &info);
+        if (mach_vm_protect(mach_task_self(), page, PAGE, FALSE, VM_PROT_NONE)) {
+          bad++;
+          continue;
+        }
+        if (mach_vm_protect(mach_task_self(), page, PAGE, FALSE, info.protection)) bad += 1000;
+      }
+    }
+    LOG("@q", kernel ? "kernel" : "needed", r.start, r.end, (r.end - r.start) >> 10, (before - probe_resident()) >> 10,
+        bad);
   }
   LOG("@q", "end", 0, 0, probe_resident() >> 10, 0, 0);
 }
