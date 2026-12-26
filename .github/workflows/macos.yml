@@ -43,8 +43,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15, bun: 1.2.23, programs: http mixed subprocesses}
-          - {os: macos-26, bun: 1.5.0, programs: buffers http mixed}
+          - {os: macos-15, bun: 1.5.0, programs: jit subprocesses mixed}
+          - {os: macos-26, bun: 1.5.0, programs: mixed subprocesses jit}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -59,8 +59,8 @@ jobs:
           cd build; hung=0
           for p in ${{ matrix.programs }}; do bun build --compile ../tests/programs/$p.js --outfile s-$p >/dev/null; ./minibun-eager s-$p e-$p; done
           for round in $(seq 8); do for p in ${{ matrix.programs }}; do
-            ./e-$p > out 2>&1 & a=$!; for i in $(seq 120); do sleep 0.1; kill -0 $a 2>/dev/null || break; done
-            if kill -0 $a 2>/dev/null; then echo "@@ $round $p hung"; hung=$((hung+1)); tail -3 out | cut -c1-200; if [ $hung -lt 4 ]; then sudo lldb -p $a --batch -o "bt all" -o "image list -o e-$p" 2>&1 | tail -n +10 | cut -c1-140 | head -150; fi; kill -9 $a; else echo "@@ $round $p fine"; fi
+            ./e-$p > out 2>&1 & a=$!; t0=$(python3 -c "import time;print(time.time())"); for i in $(seq 120); do sleep 0.1; kill -0 $a 2>/dev/null || break; done
+            if kill -0 $a 2>/dev/null; then echo "@@ $round $p hung"; hung=$((hung+1)); tail -3 out | cut -c1-200; if [ $hung -lt 4 ]; then sudo lldb -p $a --batch -o "bt all" -o "image list -o e-$p" 2>&1 | tail -n +10 | cut -c1-140 | head -150; fi; kill -9 $a; else echo "@@ $round $p fine $(python3 -c "import time;print(round(time.time()-$t0,1))")"; fi
           done; done
   test:
     strategy:

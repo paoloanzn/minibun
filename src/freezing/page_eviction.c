@@ -378,6 +378,7 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   take_lock(&f->lock);
   p->again = f->frozen;
   map_in_use = p->map;
+  const uint64_t restored = f->restored_pages;
   f->restored_pages = 0;
   __atomic_store_n(&f->touched, 0, __ATOMIC_RELAXED);
   int done = prepare_freeze(f, p);
@@ -387,6 +388,7 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   else if (done) done = evict_all(f, p, p->map->mappings, p->map->mapping_count);
   take_lock(&f->lock);
   map_in_use = 0;
+  if (!done) f->restored_pages += restored; // they are still there
   free_archive(&f->previous);
   if (f->frozen) fill_holes(&f->archive);
   discard((uint64_t)f->scratch, SCRATCH_SIZE);

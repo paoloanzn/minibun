@@ -140,10 +140,10 @@ static void tick(struct frozen_memory *f, struct detector *d) {
 }
 /** While it is frozen, there is nothing to do until the program touches something. */
 static void wait_for_tick(struct frozen_memory *f, struct detector *d) {
-  if (d->was_frozen && !__atomic_load_n(&f->touched, __ATOMIC_RELAXED)) {
+  if (d->was_frozen && !f->restored_pages) {
     wait_for_change(&f->touched, 0, TICK_FROZEN_US * US);
-    if (__atomic_load_n(&f->touched, __ATOMIC_RELAXED)) d->tick_us = TICK_TOUCHED_US;
-    else return;
+    if (!f->restored_pages) return;
+    d->tick_us = TICK_TOUCHED_US;
   }
   sleep_ns(d->tick_us * US);
 }
