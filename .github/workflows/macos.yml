@@ -28,8 +28,10 @@ jobs:
           cd build
           echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port)' > a.js
           bun build --compile a.js --outfile stock >/dev/null; ./minibun stock patched
-          ./patched > o 2> log & a=$!; for s in $(seq 12); do sleep 1; echo "@@ $s $(ps -o rss=,time= -p $a)"; done; kill $a
-          grep -v "^@t" log | head -60; echo "== touches"; grep "^@t" log | awk '{print $2, $4, $6, $8}' | head -150
+          ./patched > o 2> log & a=$!; for s in $(seq 12); do sleep 1; echo "@@ $s $(ps -o rss=,time= -p $a)"; done
+          sudo atos -p $a $(grep "^@t" log | awk '{print "0x"$5}' | sort -u) > names 2>&1; grep "^@t" log | awk '{print "0x"$5}' | sort -u | paste -d' ' - names | cut -c1-110 > map
+          vmmap $a > maps 2>/dev/null; kill $a
+          awk 'NR==FNR {k=$1; $1=""; n[k]=$0; next} /^@t/ {print $1, $2, $3, $4, n["0x"$5]; next} {print}' map log | head -260
           atos -o /usr/lib/libSystem.B.dylib 0 >/dev/null 2>&1; image=$(vmmap $$ >/dev/null 2>&1; true)
   test:
     strategy:
