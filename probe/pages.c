@@ -8,8 +8,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <uuid/uuid.h>
-struct info { unsigned version, versionAlt; uint64_t textOffset, textSize; uuid_t uuid; const char *path, *installName; };
-struct cinfo { unsigned version; uuid_t dylibUuid; const char *path; uint64_t textSegmentOffset, textSegmentSize; };
+struct cinfo { uint64_t version, address, size; uuid_t uuid; const char *path; uint64_t textSegmentOffset; };
 extern int dyld_shared_cache_iterate_text(const uuid_t, void (^)(const struct cinfo *));
 extern bool _dyld_get_shared_cache_uuid(uuid_t);
 extern const void *_dyld_get_shared_cache_range(size_t *);
