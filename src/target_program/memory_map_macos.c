@@ -174,6 +174,11 @@ void drop_clean_pages(const struct memory_map *map) {
     protect(c->range.start, size, (uint32_t)c->protection);
   }
 }
+void count_clean(const struct memory_map *map);
+void count_clean(const struct memory_map *map) {
+  const struct mac_memory_map *m = (const struct mac_memory_map *)map;
+  LOG("@l", "clean", 0, 0, m->clean_count, m->variables.count, is_system_idle());
+}
 /** What to do with pages. */
 enum fate { STAYS, CAN_BE_READ_AGAIN, CAN_BE_EVICTED };
 static int add_pages(struct mac_memory_map *m, struct range part, const region_info *info, enum fate fate) {

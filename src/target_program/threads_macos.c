@@ -140,6 +140,7 @@ static int check_threads(struct memory_map *map, const struct thread_list *list)
   }
   return fine;
 }
+void count_clean(const struct memory_map *);
 static struct thread_list paused;
 static uint32_t paused_count;
 /** Until resume_threads(), only the kernel may be called: any function of the system might wait for a lock that one of
@@ -163,6 +164,7 @@ int stop_threads(struct memory_map *map, uint32_t freeze_number) {
   (void)freeze_number;
   if (!survey_threads(map)) return 0;
   drop_clean_pages(map);
+  count_clean(map);
   resume_threads();
   return 1;
 }
