@@ -472,6 +472,7 @@ struct next before_call(uint32_t index, const uint64_t *registers, const uint64_
   struct frozen_memory *f = frozen_memory();
   const struct next next = {functions[index].original, CALLS};
   if (index >= CALLS) {
+    if (f->frozen) LOG("@w %llu call %s\n", now_ns() / 1000000, others[index - CALLS]);
     begin_unknown_call();
     return next;
   }

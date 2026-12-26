@@ -6,13 +6,37 @@ concurrency: {group: floor, cancel-in-progress: true}
 permissions:
   contents: read
 jobs:
-  floor:
+  trace:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, bun: 1.4.5}
+          - {os: macos-15, bun: 1.2.23}
+          - {os: macos-26, bun: 1.5.0}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: Build
+        run: cmake -S . -B build -G Ninja -DCMAKE_C_FLAGS=-DTRACE -DBUNS= && cmake --build build --target minibun
+      - name: Trace
+        run: |
+          cd build
+          echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port)' > a.js
+          bun build --compile a.js --outfile stock >/dev/null; ./minibun stock patched
+          ./patched > o 2> log & a=$!; for s in $(seq 12); do sleep 1; echo "@@ $s $(ps -o rss=,time= -p $a)"; done; kill $a
+          grep -v "^@t" log | head -60; echo "== touches"; grep "^@t" log | awk '{print $2, $4, $6, $8}' | head -150
+          atos -o /usr/lib/libSystem.B.dylib 0 >/dev/null 2>&1; image=$(vmmap $$ >/dev/null 2>&1; true)
+  test:
     strategy:
       fail-fast: false
       matrix:
         include:
           - {os: macos-15, bun: 1.2.23}
-          - {os: macos-15, bun: 1.3.14}
           - {os: macos-15, bun: 1.4.5}
           - {os: macos-15, bun: 1.5.0}
           - {os: macos-26, bun: 1.5.0}
@@ -24,54 +48,6 @@ jobs:
         with:
           bun-version: ${{ matrix.bun }}
       - name: Build
-        run: cmake -S . -B build -G Ninja -DBUNS= && cmake --build build --target minibun
-      - name: Floor
-        run: |
-          cd build
-          cat > use.c <<'E'
-          #include <libproc.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <sys/resource.h>
-          int main(int n, char **v) {
-            for (int i = 1; i + 1 < n; i += 2) {
-              struct rusage_info_v4 u = {0};
-              int e = proc_pid_rusage(atoi(v[i + 1]), RUSAGE_INFO_V4, (rusage_info_t *)&u);
-              printf("@@ %-24s rss %6.2f MB  footprint %6.2f MB  %s\n", v[i], u.ri_resident_size / 1048576.0, u.ri_phys_footprint / 1048576.0, e ? "gone" : "");
-            }
-          }
-          E
-          cc -O2 use.c -o use
-          echo '#include <unistd.h>
-          int main(void) { for (;;) pause(); }' > idle.c
-          cc -O2 idle.c -o bare
-          echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port)' > a.js
-          bun build --compile a.js --outfile stock >/dev/null; ./minibun stock patched
-          otool -L stock | tail -n +2 | awk '{print $1}' | tee libs
-          flags=(); while read -r l; do case "$l" in *.framework/*) f=${l##*/}; flags+=(-framework "$f");; *libSystem*) ;; *) f=${l##*/lib}; flags+=("-l${f%.dylib}");; esac; done < libs
-          echo "${flags[@]}"
-          cc -O2 idle.c -o same "${flags[@]}" || true
-          otool -L same | tail -n +2 | wc -l
-          ./bare & a=$!; ./same & b=$!; ./stock > o1 & c=$!; ./patched > o2 & d=$!
-          cc -O2 ../probe/pages.c -o pages
-          sleep 10; ./use "C program" $a "C, same libraries" $b "Bun" $c "Bun, patched" $d
-          for p in $a $c $d; do echo "== $p"; sudo ./pages $p; done
-          echo "== detail patched"; sudo ./pages $d detail | grep "^  " | cut -c1-110 | head -150
-          kill $a $b $c $d
-  hang:
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-      - name: Build
         run: cmake -S . -B build -G Ninja && cmake --build build
-      - name: Hang
-        run: |
-          ctest --test-dir build -j 3 --timeout 10 -E eager 2>&1 | grep "Failed\|Timeout\|passed" | head -40
-          cd build
-          echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port); setInterval(() => 1, 100)' > a.js
-          bun build --compile a.js --outfile stock >/dev/null; ./minibun-eager stock eager
-          for i in 1 2 3; do ./eager > o & a=$!; sleep 3; echo "cpu $(ps -o time=,rss= -p $a)"; curl -m 3 -s localhost:$(cat o) || { echo "@@ hung"; sudo lldb -p $a --batch -o "bt all" 2>&1 | tail -n +4 | cut -c1-170; sudo lldb -p $a --batch -o "bt all" 2>&1 | grep -A5 "minibun" | cut -c1-150 | head -40; }; kill -9 $a; done
+      - name: Test
+        run: ctest --test-dir build -j 3 --timeout 20 --output-on-failure

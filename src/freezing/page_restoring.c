@@ -27,9 +27,10 @@ void take_lock_urgently(struct lock *lock) {
   take_lock(lock);
   __atomic_fetch_sub(&lock->waiting, 1, __ATOMIC_SEQ_CST);
 }
+int is_lock_wanted(const struct lock *lock) { return __atomic_load_n(&lock->waiting, __ATOMIC_SEQ_CST) != 0; }
 void take_lock_patiently(struct lock *lock) {
   const uint64_t pause = 20 * US;
-  while (__atomic_load_n(&lock->waiting, __ATOMIC_RELAXED)) sleep_ns(pause);
+  while (is_lock_wanted(lock)) sleep_ns(pause);
   take_lock(lock);
 }
 
@@ -115,6 +116,8 @@ void forget_range(struct frozen_memory *f, uint64_t start, uint64_t size) {
 
 void wake(struct frozen_memory *f) {
   if (!f->frozen) return;
+  LOG("@w %llu wake, restored %llu of %llu spent %llu\n", now_ns() / 1000000, f->restored_pages, f->archive.count,
+      f->spent_ns);
   for (uint64_t i = 0; i < f->archive.count; i++) refill(f, &f->archive.entries[i]);
   thaw(f);
 }
@@ -150,6 +153,7 @@ static int seen_before(const struct touch *t, uint32_t wake_ups) {
 int restore_touched(struct frozen_memory *f, const struct touch *t) {
   const struct mapping *region = f->frozen ? find_region(f, t->address) : 0;
   if (region) {
+    LOG("@t %llu touch %llx from %llx system %d\n", now_ns() / 1000000, t->address, t->instruction, region->system);
     restore_page(f, region, t->address);
     wake_if_expensive(f);
     return 1;

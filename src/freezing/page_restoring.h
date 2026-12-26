@@ -23,6 +23,18 @@ struct archive {
   uint64_t area_size; // of all of the above, starting at `entries`. 0 if there is none.
 };
 
+#ifdef TRACE
+#include <stdio.h>
+#include <unistd.h>
+#define LOG(...)                                                                                                       \
+  do {                                                                                                                 \
+    char b_[200];                                                                                                      \
+    int n_ = snprintf(b_, sizeof b_, __VA_ARGS__);                                                                     \
+    write(2, b_, (size_t)n_);                                                                                          \
+  } while (0)
+#else
+#define LOG(...) (void)0
+#endif
 struct lock {
   int taken;
   uint32_t waiting; // program threads that want it
@@ -33,6 +45,7 @@ void take_lock_urgently(struct lock *lock);
 /** Lets the program's threads go first. */
 void take_lock_patiently(struct lock *lock);
 void release_lock(struct lock *lock);
+int is_lock_wanted(const struct lock *lock);
 
 struct frozen_memory {
   struct lock lock;  // for everything here, and for all evicted pages

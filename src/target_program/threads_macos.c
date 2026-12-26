@@ -1,4 +1,5 @@
 #include "../compression/page_codec.h"
+#include "../freezing/page_restoring.h"
 #include "../interception/system_calls_macos.h"
 #include "../interception/touched_pages.h"
 #include "../startup/entry_point.h"
@@ -136,7 +137,7 @@ static int check_threads(struct memory_map *map, const struct thread_list *list)
   struct thread_list again;
   // One of the last to stop may have started another one.
   if (!list_threads(&again)) return 0;
-  int fine = again.count == list->count && !is_in_unknown_call();
+  int fine = again.count == list->count && !is_in_unknown_call() && !is_lock_wanted(&frozen_memory()->lock);
   release_list(&again);
   for (uint32_t i = 0; i < list->count && fine; i++) {
     if (list->threads[i]) fine = check_thread(map, list->threads[i]);
