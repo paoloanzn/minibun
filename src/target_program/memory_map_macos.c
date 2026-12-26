@@ -230,6 +230,23 @@ static int is_from_elsewhere(const region_info *info) {
   return info->external_pager || info->share_mode == SM_SHARED || info->share_mode == SM_TRUESHARED ||
          info->share_mode == SM_SHARED_ALIASED;
 }
+/** Whether so many share the pages that they can only be the system's, as it has prepared them for every program. Once
+ *  this one writes to such a page, it gets its own copy, in a mapping that nobody else has. */
+static int is_of_system(const region_info *info) {
+  enum { MOST_CHILDREN = 64 }; // that this program may have
+  return info->share_mode == SM_COW && info->ref_count > MOST_CHILDREN;
+}
+/** The whole range, except what our own threads need. */
+static int add_shared(struct mac_memory_map *m, struct range range, const region_info *info) {
+  uint64_t start = range.start;
+  for (uint32_t i = 0; i < m->needed.count; i++) {
+    const struct range *needed = &m->needed.list[i];
+    if (needed->end <= start || needed->start >= range.end) continue;
+    if (!add_pages(m, (struct range){start, needed->start}, info, CAN_BE_READ_AGAIN)) return 0;
+    start = needed->end;
+  }
+  return add_pages(m, (struct range){start, range.end}, info, CAN_BE_READ_AGAIN);
+}
 static int add_region_of_kind(struct mac_memory_map *m, struct range range, const region_info *info, int system_idle) {
   const vm_prot_t both = VM_PROT_READ | VM_PROT_WRITE;
   if (info->is_submap || info->user_wired_count || !info->protection || (info->protection & VM_PROT_EXECUTE)) return 1;
@@ -239,6 +256,7 @@ static int add_region_of_kind(struct mac_memory_map *m, struct range range, cons
   if (!system_idle) return 1;
   if (info->max_protection == VM_PROT_READ && is_from_elsewhere(info))
     return add_pages(m, range, info, CAN_BE_READ_AGAIN);
+  if (is_of_system(info)) return add_shared(m, range, info);
   if ((info->max_protection & both) != both) return 1;
   if (is_malloc(info->user_tag) || (info->protection == both && is_plain_memory(m, range, info)))
     return add_mapping(&m->map, range, info, 1);

@@ -1,22 +1,20 @@
-name: macos
+name: macOS floor
 on:
   push:
-    branches: ["feat/mac-floor"]
-concurrency:
-  group: ${{ github.ref }}
-  cancel-in-progress: true
+    branches: [feat/mac-floor]
+concurrency: {group: floor, cancel-in-progress: true}
 permissions:
   contents: read
 jobs:
-  spin:
+  trace:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-26, bun: 1.5.0, n: 1}
-          - {os: macos-26, bun: 1.5.0, n: 2}
-          - {os: macos-15, bun: 1.5.0, n: 1}
-          - {os: macos-15, bun: 1.2.23, n: 1}
+          - {os: macos-15, bun: 1.4.5}
+          - {os: macos-15, bun: 1.2.23}
+          - {os: macos-26, bun: 1.5.0}
+          - {os: macos-15, bun: 1.5.0}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -26,16 +24,46 @@ jobs:
           bun-version: ${{ matrix.bun }}
       - name: Build
         run: cmake -S . -B build -G Ninja -DCMAKE_C_FLAGS=-DTRACE -DBUNS= && cmake --build build --target minibun
-      - name: Spin
+      - name: Trace
         run: |
           cd build
           echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port)' > a.js
           bun build --compile a.js --outfile stock >/dev/null; ./minibun stock patched
-          shown=0; bad=0; total=0
-          for round in $(seq 45); do
-            pids=""; for k in 1 2 3 4 5 6; do ./patched > o$k 2> log$k & pids="$pids $!"; done; sleep 4.5
-            k=0; for p in $pids; do k=$((k+1)); total=$((total+1)); time=$(ps -o time= -p $p | awk -F'[:.]' '{print $1*6000+$2*100+$3}')
-              if [ "${time:-99999}" -gt 120 ]; then bad=$((bad+1)); if [ $shown -lt 3 ]; then shown=$((shown+1)); echo "@@ spins: $time"; sample $p 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-150 | head -90; tail -25 log$k | cut -c1-120; sleep 0.5; sudo lldb -p $p --batch -o "bt all" -o "register read" 2>&1 | tail -n +10 | cut -c1-150 | head -110; fi; fi; done
-            kill -9 $pids 2>/dev/null || true; wait 2>/dev/null || true; [ $shown -ge 3 ] && break
-          done
-          echo "@@ $bad of $total span"
+          ./patched > o 2> log & a=$!; sleep 4.9; for s in $(seq 40); do sleep 0.09; echo "@s $(python3 -c 'import time;print(int(time.clock_gettime(time.CLOCK_UPTIME_RAW)*1000))') $(ps -o rss= -p $a)" >> samples; done; echo "@@ mean $(awk '{s+=$3} END {print s/NR}' samples) low $(awk '{print $3}' samples | sort -n | head -1)"; for s in 9 10 11 12; do sleep 1; echo "@@ $s $(ps -o rss=,time= -p $a)"; done
+          cc -w -O2 ../probe/pages.c -o pages; low=999999; for k in $(seq 25); do sudo ./pages $a detail > p.txt; r=$(awk "/^resident/ {print \$2; exit}" p.txt); if [ "$r" -lt $low ]; then low=$r; cp p.txt pages.txt; fi; sleep 0.13; done; head -40 pages.txt; echo "== pages"; grep "^  " pages.txt | cut -c1-100 | head -120; vmmap $a | grep -v "SM=COW.*\(dylib\|OBJC\)" | cut -c1-140 | grep "K " | grep -v "0K *0K *0K " | head -80
+          curl -m 3 -s localhost:$(cat o) || { echo "@@ hung"; tail -3 log; lldb --batch -o run -k bt -k "register read" -k "disassemble" ./patched 2>&1 | tail -n 90 | cut -c1-140; pc=$(grep "^@t" log | tail -1 | awk '{print "0x"$5}'); at=$(grep "^@t" log | tail -1 | awk '{print "0x"$4}'); sudo lldb -p $a --batch -o "thread select 3" -o "bt" -o "register read" -o "memory region $at" -o "disassemble -s $pc-0x80 -c 50" 2>&1 | tail -n +10 | cut -c1-150 | head -130; }
+          f=$(ls minibun-runtime* | grep -v "\.bin" | head -1); size -m $f | grep -v "^total"; nm -n -m $f | grep "DATA" | awk '{print "@n", $1, $2, $NF}'
+          sleep 6; echo "@@ after a request $(ps -o rss=,time= -p $a)"
+          sudo atos -p $a $(grep "^@t" log | awk '{print "0x"$5}' | sort -u) > names 2>&1; grep "^@t" log | awk '{print "0x"$5}' | sort -u | paste -d' ' - names | cut -c1-110 > map
+          vmmap $a > maps 2>/dev/null; kill $a
+          grep '^@q' log || true; echo '== end of probe'
+          awk 'NR==FNR {k=$1; $1=""; n[k]=$0; next} /^@t/ {print $1, $2, $3, $4, n["0x"$5]; next} {print}' map log > full; awk '$1=="@t" {if ($2-l>5) print "@t", $2, "touches"; l=$2; next} {print}' full | cat - samples | sort -s -n -k2,2 | grep -v '^@p' | head -230; echo '== touches'; grep '^@t' full | tail -150
+          atos -o /usr/lib/libSystem.B.dylib 0 >/dev/null 2>&1; image=$(vmmap $$ >/dev/null 2>&1; true)
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, bun: 1.2.23}
+          - {os: macos-15, bun: 1.4.5}
+          - {os: macos-15, bun: 1.5.0}
+          - {os: macos-26, bun: 1.5.0}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: Build
+        run: cmake -S . -B build -G Ninja && cmake --build build
+      - name: Test
+        run: ctest --test-dir build -j 3 --timeout 20 --output-on-failure
+      - name: Numbers
+        if: always()
+        run: |
+          for k in 1 2 3 4; do ctest --test-dir build -R "/memory$" -V | grep "idle:\|footprint:" | sed 's/^[0-9]*: /@n /'; done
+          echo 'Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log("up")' > a.js
+          bun build --compile a.js --outfile stock >/dev/null; ./build/minibun stock patched
+          ./stock >/dev/null & s=$!; ./patched >/dev/null & p=$!
+          for k in 5 20 40 60; do sleep $((k - ${last:-0})); last=$k; echo "@c after $k s: stock $(ps -o time=,rss= -p $s), patched $(ps -o time=,rss= -p $p)"; done; kill $s $p
