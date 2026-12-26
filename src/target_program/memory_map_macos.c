@@ -187,7 +187,7 @@ void probe_regions(const struct memory_map *map) {
   const struct mac_memory_map *m = (const struct mac_memory_map *)map;
   region_info info;
   mach_vm_size_t size = 0;
-  if (++calls != 40) return;
+  if (++calls != 18) return;
   drop_code();
   LOG("@q", "all", 0, 0, probe_resident() >> 10, 0, 0);
   for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
