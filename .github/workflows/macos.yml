@@ -6,24 +6,6 @@ concurrency: {group: floor, cancel-in-progress: true}
 permissions:
   contents: read
 jobs:
-  weak:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - name: Weak
-        run: |
-          clang++ -w -O2 -std=c++20 probe/weak.cpp -o plain; clang++ -w -O2 -std=c++20 -DOVERRIDE probe/weak.cpp -licucore -o override
-          otool -hv override | tail -1; echo "@@ plain"; ./plain; echo "@@ override"; ./override
-          printf '\x85\x00\x20\x00' > /dev/null; python3 - override cleared <<'E'
-          import struct, sys
-          b = bytearray(open(sys.argv[1], 'rb').read()); f = struct.unpack_from('<I', b, 24)[0]; print('flags', hex(f)); struct.pack_into('<I', b, 24, f & ~0x18000); open(sys.argv[2], 'wb').write(b)
-          E
-          chmod +x cleared; codesign -f -s - cleared 2>/dev/null; otool -hv cleared | tail -1; echo "@@ flag cleared"; ./cleared
   trace:
     strategy:
       fail-fast: false
@@ -47,6 +29,8 @@ jobs:
           echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port)' > a.js
           bun build --compile a.js --outfile stock >/dev/null; ./minibun stock patched
           ./patched > o 2> log & a=$!; for s in $(seq 12); do sleep 1; echo "@@ $s $(ps -o rss=,time= -p $a)"; done
+          curl -m 3 -s localhost:$(cat o) || { echo "@@ hung"; sudo lldb -p $a --batch -o "bt all" 2>&1 | tail -n +4 | cut -c1-150 | head -70; }
+          sleep 6; echo "@@ after a request $(ps -o rss=,time= -p $a)"
           sudo atos -p $a $(grep "^@t" log | awk '{print "0x"$5}' | sort -u) > names 2>&1; grep "^@t" log | awk '{print "0x"$5}' | sort -u | paste -d' ' - names | cut -c1-110 > map
           vmmap $a > maps 2>/dev/null; kill $a
           awk 'NR==FNR {k=$1; $1=""; n[k]=$0; next} /^@t/ {print $1, $2, $3, $4, n["0x"$5]; next} {print}' map log | head -260
