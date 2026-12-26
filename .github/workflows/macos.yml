@@ -30,7 +30,7 @@ jobs:
           echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port)' > a.js
           bun build --compile a.js --outfile stock >/dev/null; ./minibun stock patched
           ./patched > o 2> log & a=$!; for s in $(seq 12); do sleep 1; echo "@@ $s $(ps -o rss=,time= -p $a)"; done
-          curl -m 3 -s localhost:$(cat o) || { echo "@@ hung"; pc=$(grep "^@t" log | tail -1 | awk '{print "0x"$5}'); at=$(grep "^@t" log | tail -1 | awk '{print "0x"$4}'); sudo lldb -p $a --batch -o "thread select 3" -o "bt" -o "register read" -o "memory region $at" -o "disassemble -s $pc-0x80 -c 50" 2>&1 | tail -n +10 | cut -c1-150 | head -130; }
+          curl -m 3 -s localhost:$(cat o) || { echo "@@ hung"; tail -3 log; lldb --batch -o run -k bt -k "register read" -k "disassemble" ./patched 2>&1 | tail -n 90 | cut -c1-140; pc=$(grep "^@t" log | tail -1 | awk '{print "0x"$5}'); at=$(grep "^@t" log | tail -1 | awk '{print "0x"$4}'); sudo lldb -p $a --batch -o "thread select 3" -o "bt" -o "register read" -o "memory region $at" -o "disassemble -s $pc-0x80 -c 50" 2>&1 | tail -n +10 | cut -c1-150 | head -130; }
           sleep 6; echo "@@ after a request $(ps -o rss=,time= -p $a)"
           sudo atos -p $a $(grep "^@t" log | awk '{print "0x"$5}' | sort -u) > names 2>&1; grep "^@t" log | awk '{print "0x"$5}' | sort -u | paste -d' ' - names | cut -c1-110 > map
           vmmap $a > maps 2>/dev/null; kill $a

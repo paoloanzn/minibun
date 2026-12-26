@@ -1,4 +1,5 @@
 #include "../compression/page_codec.h"
+#include "../freezing/page_restoring.h"
 #include "../startup/entry_point.h"
 #include "memory_map.h"
 #include "threads.h"
@@ -195,6 +196,7 @@ int read_mappings(struct memory_map *map) {
   mach_vm_size_t size = 0;
   int system_idle = is_system_idle();
   map->mapping_count = clean_count = 0;
+  LOG("@i", system_idle ? "idle" : "not", is_program_known(), has_idle_workers(), variables.count, images ? images->infoArrayCount : 0, first_images);
   for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
     if (!add_region_of_kind(map, (struct range){at, at + size}, &info, system_idle)) return 0;
   }
