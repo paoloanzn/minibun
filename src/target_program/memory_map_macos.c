@@ -1,11 +1,11 @@
 #include "../compression/page_codec.h"
-#include "../startup/entry_point.h"
 #include "../freezing/page_restoring.h"
+#include "../startup/entry_point.h"
 #include "memory_map.h"
-#include <errno.h>
 #include "threads.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <mach-o/dyld.h>
@@ -22,13 +22,15 @@
 #include <unistd.h>
 
 noreturn static void die_at(int line, int error, uint64_t x) {
+  (void)line;
+  (void)error;
+  (void)x;
   LOG("@d", "die", x, 0, line, error, 0);
   enum { ABORTED = 134 }; // as shells see it
   static const char message[] = "minibun: can't restore a memory page\n";
   write(STDERR_FILENO, message, sizeof message - 1);
   _exit(ABORTED);
 }
-
 
 typedef struct vm_region_submap_short_info_64 region_info;
 /** The first mapping at or after *address, whose size it also returns. 0 if there is none. */
@@ -274,7 +276,8 @@ void release(void *memory, uint64_t size) {
   mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)memory, PAGE_UP(size));
 }
 void protect(uint64_t start, uint64_t size, uint32_t protection) {
-  int e = mach_vm_protect(mach_task_self(), start, size, FALSE, (vm_prot_t)protection); if (e) die_at(__LINE__, e, start);
+  int e = mach_vm_protect(mach_task_self(), start, size, FALSE, (vm_prot_t)protection);
+  if (e) die_at(__LINE__, e, start);
 }
 /** The system may have unmapped a part meanwhile, and put something else there. */
 void reopen(uint64_t start, uint64_t size, uint32_t protection) {
@@ -372,7 +375,8 @@ static int open_program(void) {
  *  the dynamic linker makes what it has filled in read-only too. */
 static void add_code(const struct segment_command_64 *s, uint64_t start, void *unused) {
   (void)unused;
-  if (!s->filesize || (s->maxprot & VM_PROT_WRITE) || code_count == MAX_CODE) return;
+  if (!s->filesize || (s->maxprot & VM_PROT_WRITE) || !strcmp(s->segname, SEG_LINKEDIT) || code_count == MAX_CODE)
+    return;
   code[code_count++] = (struct code){start, start + PAGE_UP(s->filesize), s->fileoff, s->initprot};
 }
 void find_code(void) {
