@@ -116,8 +116,7 @@ void forget_range(struct frozen_memory *f, uint64_t start, uint64_t size) {
 
 void wake(struct frozen_memory *f) {
   if (!f->frozen) return;
-  LOG("@w %llu wake, restored %llu of %llu spent %llu\n", now_ns() / 1000000, f->restored_pages, f->archive.count,
-      f->spent_ns);
+  LOG("@w", "wake", 0, 0, f->restored_pages, f->archive.count, f->spent_ns / 1000);
   for (uint64_t i = 0; i < f->archive.count; i++) refill(f, &f->archive.entries[i]);
   thaw(f);
 }
@@ -153,7 +152,7 @@ static int seen_before(const struct touch *t, uint32_t wake_ups) {
 int restore_touched(struct frozen_memory *f, const struct touch *t) {
   const struct mapping *region = f->frozen ? find_region(f, t->address) : 0;
   if (region) {
-    LOG("@t %llu touch %llx from %llx system %d\n", now_ns() / 1000000, t->address, t->instruction, region->system);
+    LOG("@t", region->system ? "system" : "heap", t->address, t->instruction, 0, 0, 0);
     restore_page(f, region, t->address);
     wake_if_expensive(f);
     return 1;

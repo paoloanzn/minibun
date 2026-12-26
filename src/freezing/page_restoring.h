@@ -24,14 +24,21 @@ struct archive {
 };
 
 #ifdef TRACE
-#include <stdio.h>
 #include <unistd.h>
-#define LOG(...)                                                                                                       \
-  do {                                                                                                                 \
-    char b_[200];                                                                                                      \
-    int n_ = snprintf(b_, sizeof b_, __VA_ARGS__);                                                                     \
-    write(2, b_, (size_t)n_);                                                                                          \
-  } while (0)
+static inline char *log_text(char *o, const char *s) { while (*s) *o++ = *s++; *o++ = ' '; return o; }
+static inline char *log_number(char *o, uint64_t v, unsigned base) {
+  char d[24]; int n = 0;
+  do { d[n++] = "0123456789abcdef"[v % base]; v /= base; } while (v);
+  while (n) *o++ = d[--n];
+  *o++ = ' ';
+  return o;
+}
+static inline void log_line(const char *what, const char *name, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+  char line[256]; char *o = log_text(line, what);
+  o = log_number(o, now_ns() / 1000000, 10); o = log_text(o, name); o = log_number(o, a, 16); o = log_number(o, b, 16); o = log_number(o, c, 10); o = log_number(o, d, 10); o = log_number(o, e, 10);
+  *o++ = '\n'; write(2, line, (size_t)(o - line));
+}
+#define LOG(what, name, a, b, c, d, e) log_line(what, name, (uint64_t)(a), (uint64_t)(b), (uint64_t)(c), (uint64_t)(d), (uint64_t)(e))
 #else
 #define LOG(...) (void)0
 #endif

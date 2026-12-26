@@ -371,9 +371,7 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   map_in_use = 0;
   free_archive(&f->previous);
   if (f->frozen) fill_holes(&f->archive);
-  LOG("@f %llu pass again %d done %d frozen %d mappings %u regions %llu pages %llu archive %llu KB\n",
-      now_ns() / 1000000, p->again, done, f->frozen, p->map->mapping_count, f->region_count, f->archive.count,
-      f->archive.size >> 10);
+  LOG("@f", !done ? "failed" : p->again ? "again" : "first", 0, 0, p->map->mapping_count, f->archive.count, f->archive.size >> 10);
   release_lock(&f->lock);
   return done;
 }
