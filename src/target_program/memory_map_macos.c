@@ -1,6 +1,8 @@
 #include "../compression/page_codec.h"
 #include "../startup/entry_point.h"
+#include "../freezing/page_restoring.h"
 #include "memory_map.h"
+#include <errno.h>
 #include "threads.h"
 
 #include <dlfcn.h>
@@ -19,14 +21,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-noreturn static void die(void) {
+noreturn static void die_at(int line, int error, uint64_t x) {
+  LOG("@d", "die", x, 0, line, error, 0);
   enum { ABORTED = 134 }; // as shells see it
   static const char message[] = "minibun: can't restore a memory page\n";
   write(STDERR_FILENO, message, sizeof message - 1);
   _exit(ABORTED);
 }
 
-// ---------------------------------------------------------------- mappings
 
 typedef struct vm_region_submap_short_info_64 region_info;
 /** The first mapping at or after *address, whose size it also returns. 0 if there is none. */
@@ -272,7 +274,7 @@ void release(void *memory, uint64_t size) {
   mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)memory, PAGE_UP(size));
 }
 void protect(uint64_t start, uint64_t size, uint32_t protection) {
-  if (mach_vm_protect(mach_task_self(), start, size, FALSE, (vm_prot_t)protection)) die();
+  int e = mach_vm_protect(mach_task_self(), start, size, FALSE, (vm_prot_t)protection); if (e) die_at(__LINE__, e, start);
 }
 /** The system may have unmapped a part meanwhile, and put something else there. */
 void reopen(uint64_t start, uint64_t size, uint32_t protection) {
@@ -304,7 +306,7 @@ int copy_out(uint64_t to, const void *from, uint64_t size) {
   return written;
 }
 void fill_page(uint64_t address, const uint8_t *page) {
-  if (!copy_out(address, page, PAGE)) die();
+  if (!copy_out(address, page, PAGE)) die_at(__LINE__, errno, 0);
 }
 int copy_in(void *to, uint64_t from, uint64_t size) {
   mach_vm_size_t copied = 0;
@@ -314,12 +316,12 @@ int copy_in(void *to, uint64_t from, uint64_t size) {
 void discard(uint64_t start, uint64_t size) {
   region_info info;
   mach_vm_address_t at = start;
-  if (!next_mapping(&at, &info) || at > start) die();
+  if (!next_mapping(&at, &info) || at > start) die_at(__LINE__, errno, 0);
   at = start;
   int flags = VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE | (int)VM_MAKE_TAG(info.user_tag);
   if (mach_vm_map(mach_task_self(), &at, size, 0, flags, MEMORY_OBJECT_NULL, 0, FALSE, info.protection,
                   info.max_protection, info.inheritance))
-    die();
+    die_at(__LINE__, errno, 0);
 }
 int open_memory(void) {
   find_images();
@@ -384,7 +386,7 @@ void drop_code(void) {
     const struct code *c = &code[i];
     if (mmap((void *)c->start, c->end - c->start, c->protection, MAP_PRIVATE | MAP_FIXED, program_file,
              (off_t)c->offset) != (void *)c->start)
-      die();
+      die_at(__LINE__, errno, 0);
   }
 }
 void track_code(int on) { (void)on; } // the kernel brings in no more than what is used
