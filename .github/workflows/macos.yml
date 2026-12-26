@@ -45,6 +45,8 @@ jobs:
         include:
           - {os: macos-15, bun: 1.5.0, programs: jit subprocesses mixed}
           - {os: macos-26, bun: 1.5.0, programs: mixed subprocesses jit}
+          - {os: macos-15, bun: 1.2.23, programs: x}
+          - {os: macos-15, bun: 1.4.5, programs: x}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

@@ -71,6 +71,7 @@ void take_lock_urgently(struct lock *lock);
 void take_lock_patiently(struct lock *lock);
 void release_lock(struct lock *lock);
 int is_lock_wanted(const struct lock *lock);
+int is_lock_taken(const struct lock *lock);
 
 enum { MAX_REGIONS = 8192, SCRATCH_SIZE = PAGE_UP(MAX_PACKED + WORD) };
 struct frozen_memory {

@@ -183,7 +183,8 @@ int pin_threads(struct memory_map *map, uint32_t freeze_number, int again) {
 }
 int pause_threads(struct memory_map *map) {
   if (!survey_threads(map)) return 0;
-  if (pin_used(map)) return 1;
+  // We need the lock next, so none of them may have it.
+  if (!is_lock_taken(&frozen_memory()->lock) && pin_used(map)) return 1;
   resume_threads();
   return 0;
 }

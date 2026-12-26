@@ -25,6 +25,7 @@ void take_lock_urgently(struct lock *lock) {
   take_lock(lock);
   __atomic_fetch_sub(&lock->waiting, 1, __ATOMIC_SEQ_CST);
 }
+int is_lock_taken(const struct lock *lock) { return __atomic_load_n(&lock->taken, __ATOMIC_SEQ_CST) != 0; }
 int is_lock_wanted(const struct lock *lock) { return __atomic_load_n(&lock->waiting, __ATOMIC_SEQ_CST) != 0; }
 void take_lock_patiently(struct lock *lock) {
   const uint64_t pause = 20 * US;
