@@ -49,7 +49,7 @@ static void link_imports(void) {
 /** The dynamic linker would have libraries use the program's operators new and delete, all of those that the system
  * has, loaded or not, which takes 7 MB. So the patcher tells it not to, and we do the same only for those that are
  * loaded. */
-static const char *const operators[] = {
+static const char operators[][40] = {
     "_Znwm",
     "_ZnwmRKSt9nothrow_t",
     "_ZnwmSt11align_val_t",

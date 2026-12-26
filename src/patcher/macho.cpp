@@ -254,6 +254,10 @@ Runtime read_runtime() {
     if (name_of(section.sectname) == "__minibun") runtime.header = section.addr;
   }
   if (runtime.header == 0) throw std::runtime_error("the runtime has no header");
+  // Nobody relocates anything else that has addresses.
+  for (const section_64 &section : read_sections(file, find_segment(layout, "__DATA_CONST"))) {
+    if (name_of(section.sectname) != "__got") throw std::runtime_error("the runtime has constants with addresses");
+  }
   write_import_names(file, layout, runtime);
   return runtime;
 }

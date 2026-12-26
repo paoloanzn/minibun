@@ -100,18 +100,22 @@ static int is_needed(uint64_t page) {
   }
   return 0;
 }
+/** What the library that has this needs. */
+static int add_needed(const void *function) {
+  Dl_info info;
+  if (!dladdr(function, &info)) return 0;
+  for_each_segment(info.dli_fbase, add_segment, &needed);
+  return 1;
+}
 static void find_variables(void) {
-  const void *used[] = {(const void *)mach_msg, (const void *)memcpy, (const void *)pthread_self};
   task_dyld_info_data_t dyld;
   mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
   if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&dyld, &count)) return;
   images = (const struct dyld_all_image_infos *)dyld.all_image_info_addr;
   for_each_segment((const struct mach_header_64 *)images->dyldImageLoadAddress, add_segment, &needed);
-  for (uint32_t i = 0; i < sizeof used / sizeof *used; i++) {
-    Dl_info info;
-    if (!dladdr(used[i], &info)) return;
-    for_each_segment(info.dli_fbase, add_segment, &needed);
-  }
+  if (!add_needed((const void *)mach_msg) || !add_needed((const void *)memcpy) ||
+      !add_needed((const void *)pthread_self))
+    return;
   first_images = _dyld_image_count();
   for (uint32_t i = 0; i < first_images; i++)
     for_each_segment((const struct mach_header_64 *)_dyld_get_image_header(i), add_segment, 0);
@@ -196,7 +200,8 @@ int read_mappings(struct memory_map *map) {
   mach_vm_size_t size = 0;
   int system_idle = is_system_idle();
   map->mapping_count = clean_count = 0;
-  LOG("@i", system_idle ? "idle" : "not", is_program_known(), has_idle_workers(), variables.count, images ? images->infoArrayCount : 0, first_images);
+  LOG("@i", system_idle ? "idle" : "not", is_program_known(), has_idle_workers(), variables.count,
+      images ? images->infoArrayCount : 0, first_images);
   for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
     if (!add_region_of_kind(map, (struct range){at, at + size}, &info, system_idle)) return 0;
   }
