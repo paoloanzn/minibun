@@ -89,7 +89,7 @@ static void replace_operators_in(const struct segment_command_64 *segment, uint6
     uint64_t program = replacement_of(*(const uint64_t *)at);
     if (!program) continue;
     int constant = segment->flags & SG_READ_ONLY || strstr(segment->segname, "_CONST");
-    if (constant) protect(PAGE_DOWN(at), PAGE, VM_PROT_READ | VM_PROT_WRITE);
+    if (constant) protect(PAGE_DOWN(at), PAGE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
     *(uint64_t *)at = program;
     if (constant) protect(PAGE_DOWN(at), PAGE, VM_PROT_READ);
   }
