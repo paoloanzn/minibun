@@ -35,7 +35,7 @@ static mach_vm_size_t next_mapping(mach_vm_address_t *address, region_info *info
   const natural_t deepest = 0; // don't look into the system's libraries
   natural_t depth = deepest;
   mach_vm_size_t size = 0;
-  mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+  mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64; // without counting pages
   if (mach_vm_region_recurse(mach_task_self(), address, &size, &depth, (vm_region_recurse_info_t)info, &count))
     return 0;
   return size;
