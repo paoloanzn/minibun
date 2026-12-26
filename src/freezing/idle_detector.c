@@ -23,13 +23,13 @@ enum {
   TICK_BUSY_US = 5000,     // how often to look while the program works
   TICK_IDLE_US = 100000,   // and at most how long to wait when it doesn't
   TICK_FROZEN_US = 250000, // and once it is frozen
-  TICK_TOUCHED_US = 5000, // unless it does something
+  TICK_TOUCHED_US = 5000,  // unless it does something
   QUIET_US = 250000,       // freeze when the program used less than one part in QUIET_SHARE of this time
   QUIET_SHARE = 50,
   CREDIT_SHARE = 20,                   // but spend at most one part in this many of the time on saving memory
   MAX_CREDIT_US = 100000,              // which can be saved up
   REFREEZE_PAGES = 16 / (PAGE / 4096), // evict what has come back when it is more than this
-  REFREEZE_US = 20000,                // but not more often than this
+  REFREEZE_US = 20000,                 // but not more often than this
 };
 #else
 /** For tests: at every opportunity, whatever it costs. */

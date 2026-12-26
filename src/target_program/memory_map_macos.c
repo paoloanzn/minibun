@@ -217,6 +217,11 @@ static int is_plain_memory(const struct mac_memory_map *m, struct range range, c
   return !info->user_tag && !info->external_pager && is_private &&
          (range.start >= program.end || range.end <= program.start) && !is_needed(m, range);
 }
+/** Whether the pages belong to a file or to another program. */
+static int is_from_elsewhere(const region_info *info) {
+  return info->external_pager || info->share_mode == SM_SHARED || info->share_mode == SM_TRUESHARED ||
+         info->share_mode == SM_SHARED_ALIASED;
+}
 static int add_region_of_kind(struct mac_memory_map *m, struct range range, const region_info *info, int system_idle) {
   const vm_prot_t both = VM_PROT_READ | VM_PROT_WRITE;
   if (info->is_submap || info->user_wired_count || !info->protection || (info->protection & VM_PROT_EXECUTE)) return 1;
@@ -224,8 +229,7 @@ static int add_region_of_kind(struct mac_memory_map *m, struct range range, cons
     return info->external_pager || info->protection != both || add_mapping(&m->map, range, info, 0);
   }
   if (!system_idle) return 1;
-  if (info->protection == VM_PROT_READ && info->max_protection == VM_PROT_READ) // of a file, or of someone else
-    return add_changed_pages(m, range, info);
+  if (info->max_protection == VM_PROT_READ && is_from_elsewhere(info)) return add_similar_pages(m, range, info, 0);
   if ((info->max_protection & both) != both) return 1;
   if (is_malloc(info->user_tag) || (info->protection == both && is_plain_memory(m, range, info)))
     return add_mapping(&m->map, range, info, 1);
