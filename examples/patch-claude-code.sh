@@ -15,6 +15,7 @@ set -euo pipefail
 readonly MIN_VERSION=2.0.44      # the oldest one that minibun was tested with
 readonly GOOD_VERSION=2.1.340    # older ones save much less memory
 readonly MIN_KERNEL=5.11         # for "syscall user dispatch". Without it, minibun can't free much.
+readonly MIN_MACOS=13.3          # what minibun is compiled for
 readonly TRIAL_SECONDS=8         # long enough for minibun to compress an idle Claude Code
 readonly ALREADY_PATCHED=3       # result of make_patched
 
@@ -25,6 +26,13 @@ fail() {
 at_least() { # version minimum
   [[ "$(printf '%s\n' "$1" "$2" | sort -V | head -n 1)" == "$2" ]]
 }
+is_mac() { [[ "$(uname -s)" == Darwin ]]; }
+# Runs a command with a time limit in seconds, after which it is killed with exit code $KILLED.
+if is_mac; then
+  readonly TIME_LIMIT=(perl -e 'alarm shift; exec @ARGV; exit 127') KILLED=142
+else
+  readonly TIME_LIMIT=(timeout -s KILL) KILLED=137
+fi
 # Runs a command without the user's settings, account or network services.
 isolated() {
   env -i HOME="$work" PATH="$PATH" TERM=xterm-256color DISABLE_AUTOUPDATER=1 \
@@ -34,7 +42,7 @@ isolated() {
 find_claude() {
   local candidate
   for candidate in "$(type -P claude || true)" "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" \
-    /usr/local/bin/claude /usr/bin/claude /opt/claude-code/bin/claude; do
+    /opt/homebrew/bin/claude /usr/local/bin/claude /usr/bin/claude /opt/claude-code/bin/claude; do
     if [[ -n "$candidate" && -x "$candidate" ]]; then
       readlink -f "$candidate"
       return
@@ -44,8 +52,16 @@ find_claude() {
 }
 
 check_system() {
-  [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || fail "minibun works on x64 Linux only"
-  local kernel
+  local kernel macos
+  case "$(uname -s) $(uname -m)" in
+    "Linux x86_64") ;;
+    "Darwin arm64")
+      macos="$(sw_vers -productVersion)"
+      at_least "$macos" "$MIN_MACOS" || fail "this needs macOS $MIN_MACOS or later, and this is $macos"
+      return
+      ;;
+    *) fail "minibun works on x64 Linux and on Macs with Apple Silicon only" ;;
+  esac
   kernel="$(uname -r | grep -oE '^[0-9]+\.[0-9]+')"
   at_least "$kernel" "$MIN_KERNEL" || fail "this needs Linux $MIN_KERNEL or later, and this is $kernel"
 }
@@ -53,10 +69,12 @@ check_system() {
 # Sets $version.
 check_claude() {
   [[ -f "$claude" && -r "$claude" ]] || fail "can't read $claude"
-  [[ "$(head -c 4 "$claude" | tail -c 3)" == ELF ]] ||
+  local start
+  start="$(head -c 4 "$claude" | od -An -tx1 | tr -d ' \n')"
+  [[ "$start" == 7f454c46 || "$start" == cffaedfe ]] ||
     fail "$claude is a script, not the native version of Claude Code. 'claude install' installs that one."
   local answer
-  answer="$(isolated timeout 30 "$claude" --version 2>/dev/null)" || fail "$claude doesn't run"
+  answer="$(isolated "${TIME_LIMIT[@]}" 30 "$claude" --version 2>/dev/null)" || fail "$claude doesn't run"
   [[ "$answer" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\ \(Claude\ Code\) ]] || fail "$claude is not Claude Code"
   version="${BASH_REMATCH[1]}"
   echo "Found Claude Code $version: $claude"
@@ -98,7 +116,7 @@ stop_trial() {
 # Starts the patched version, and leaves it idle for a while: problems show up once memory is compressed.
 try_patched() {
   local answer code=0
-  answer="$(isolated timeout 30 "$1" --version 2>/dev/null)" || fail "the patched version doesn't start"
+  answer="$(isolated "${TIME_LIMIT[@]}" 30 "$1" --version 2>/dev/null)" || fail "the patched version doesn't start"
   [[ "$answer" == "$version (Claude Code)" ]] || fail "the patched version gives a wrong answer: $answer"
   if ! command -v script >/dev/null; then
     echo "Note: 'script' is missing (package util-linux), so the longer trial is skipped."
@@ -107,14 +125,15 @@ try_patched() {
   echo "Trying the patched version for $TRIAL_SECONDS seconds..."
   mkdir -p "$work/empty"
   # The input stays open but silent: at its end, or with something to read, Claude Code would not be idle.
-  local start=$SECONDS
-  (cd "$work/empty" && isolated SHELL=/bin/sh timeout -s KILL "$TRIAL_SECONDS" \
-    script -qefc "echo \$\$ >'$work/pid'; exec '$1'" /dev/null \
+  local start=$SECONDS run="echo \$\$ >'$work/pid'; exec '$1'"
+  local terminal=(script -qefc "$run" /dev/null)
+  if is_mac; then terminal=(script -q /dev/null /bin/sh -c "$run"); fi
+  (cd "$work/empty" && isolated SHELL=/bin/sh "${TIME_LIMIT[@]}" "$TRIAL_SECONDS" "${terminal[@]}" \
     < <(exec sleep "$((TRIAL_SECONDS + 1))") >"$work/trial.log" 2>&1) || code=$?
   local lasted=$((SECONDS - start))
   stop_trial
   # It must still be running at the end, so the time limit has to be what stopped it.
-  if ((code != 137 || lasted < TRIAL_SECONDS)); then
+  if ((code != KILLED || lasted < TRIAL_SECONDS)); then
     grep -aoE "minibun: [a-z' ]+" "$work/trial.log" >&2 || true
     fail "the patched version stopped by itself after $lasted seconds"
   fi
@@ -124,14 +143,23 @@ try_patched() {
 backup_path() {
   echo "${XDG_STATE_HOME:-$HOME/.local/state}/minibun/${claude//\//%}"
 }
+checksum() {
+  if is_mac; then shasum -a 256; else sha256sum; fi
+}
 same_as_recorded() { # The file is still the one that was patched, not an update.
-  [[ -f "$1.patched.sha256" && "$(sha256sum <"$claude")" == "$(cat "$1.patched.sha256")" ]]
+  [[ -f "$1.patched.sha256" && "$(checksum <"$claude")" == "$(cat "$1.patched.sha256")" ]]
 }
 
 # Replaces $claude with file $1 in one step, so it may be running, and is never half written.
 replace_claude() {
-  chown --reference="$claude" "$1" 2>/dev/null || true
-  chmod --reference="$claude" "$1"
+  local owner mode
+  if is_mac; then
+    owner="$(stat -f %u:%g "$claude")" mode="$(stat -f %Lp "$claude")"
+  else
+    owner="$(stat -c %u:%g "$claude")" mode="$(stat -c %a "$claude")"
+  fi
+  chown "$owner" "$1" 2>/dev/null || true
+  chmod "$mode" "$1"
   mv -f "$1" "$claude"
 }
 new_file_beside_claude() {
@@ -157,7 +185,7 @@ patch_in_place() { # the patched version
   mkdir -p "$(dirname "$backup")"
   cp "$claude" "$backup"
   cp "$1" "$beside"
-  sha256sum <"$beside" >"$backup.patched.sha256"
+  checksum <"$beside" >"$backup.patched.sha256"
   replace_claude "$beside"
   echo "Patched: $claude"
   echo "Backup:  $backup (--restore puts it back)"
@@ -176,7 +204,7 @@ main() {
         shift
         ;;
       -h | --help)
-        sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"
+        sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"
         return
         ;;
       *) fail "unknown option $1. Try --help." ;;
