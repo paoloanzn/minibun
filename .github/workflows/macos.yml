@@ -6,6 +6,24 @@ concurrency: {group: floor, cancel-in-progress: true}
 permissions:
   contents: read
 jobs:
+  weak:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Weak
+        run: |
+          clang++ -w -O2 -std=c++20 probe/weak.cpp -o plain; clang++ -w -O2 -std=c++20 -DOVERRIDE probe/weak.cpp -licucore -o override
+          otool -hv override | tail -1; echo "@@ plain"; ./plain; echo "@@ override"; ./override
+          printf '\x85\x00\x20\x00' > /dev/null; python3 - override cleared <<'E'
+          import struct, sys
+          b = bytearray(open(sys.argv[1], 'rb').read()); f = struct.unpack_from('<I', b, 24)[0]; print('flags', hex(f)); struct.pack_into('<I', b, 24, f & ~0x18000); open(sys.argv[2], 'wb').write(b)
+          E
+          chmod +x cleared; codesign -f -s - cleared 2>/dev/null; otool -hv cleared | tail -1; echo "@@ flag cleared"; ./cleared
   trace:
     strategy:
       fail-fast: false
