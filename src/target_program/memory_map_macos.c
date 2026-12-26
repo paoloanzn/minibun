@@ -95,7 +95,8 @@ struct mac_memory_map {
   uint32_t clean_count;
 };
 static const struct dyld_all_image_infos *images;
-static uint32_t first_images; // how many there were at the start
+static uint32_t first_images;                       // how many there were at the start
+static const struct mach_header_64 *kernel_library; // the only one that our own threads need
 
 static void add_range(struct ranges *r, struct range range) {
   uint32_t i = r->count;
@@ -131,13 +132,14 @@ static void find_images(void) {
   if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&dyld, &count)) return;
   images = (const struct dyld_all_image_infos *)dyld.all_image_info_addr;
   first_images = images->infoArrayCount;
+  Dl_info library;
+  if (dladdr((const void *)mach_msg, &library)) kernel_library = library.dli_fbase;
 }
 /** Returns 0 if we don't know enough. */
 static int find_variables(struct mac_memory_map *m) {
-  Dl_info kernel;
-  if (!images || !dladdr((const void *)mach_msg, &kernel)) return 0;
+  if (!kernel_library) return 0;
   for_each_segment((const struct mach_header_64 *)images->dyldImageLoadAddress, add_needed, m);
-  for_each_segment(kernel.dli_fbase, add_needed, m);
+  for_each_segment(kernel_library, add_needed, m);
   for (uint32_t i = 0; i < first_images; i++)
     for_each_segment((const struct mach_header_64 *)images->infoArray[i].imageLoadAddress, add_variables_of, m);
   return m->needed.count < MAX_RANGES && m->variables.count < MAX_RANGES;

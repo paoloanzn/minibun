@@ -115,7 +115,8 @@ struct thread_list {
 };
 /** Without references to those that aren't the program's: they count, but are 0. */
 static int list_threads(struct thread_list *list) {
-  thread_t self = pthread_mach_thread_np(pthread_self());
+  static thread_t self; // only the kernel may be asked, because the variables of other libraries are evicted
+  if (!self) self = mach_thread_self();
   if (task_threads(mach_task_self(), &list->threads, &list->count)) return 0;
   for (uint32_t i = 0; i < list->count; i++) {
     if (list->threads[i] != self && !is_our_thread(list->threads[i])) continue;
