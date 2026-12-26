@@ -136,6 +136,9 @@ static void tick(struct frozen_memory *f, struct detector *d) {
   d->tick_us = busy ? TICK_BUSY_US : min(d->tick_us * 2, d->was_frozen ? TICK_FROZEN_US : TICK_IDLE_US);
   d->last_cpu = cpu;
   d->last_time = now;
+  if (d->was_frozen && f->restored_pages)
+    LOG("@k", busy ? "busy" : "quiet", passed / US, 0, f->restored_pages,
+        d->credit_ns > 0 ? (uint64_t)d->credit_ns / US : 0, (now - d->last_freeze) / US);
   save_memory(f, d, now, busy);
 }
 /** While it is frozen, there is nothing to do until the program touches something. */
