@@ -27,7 +27,7 @@ enum {
   MAX_THREADS = 256,
   MAX_MAPPINGS = 2048,
   MAX_REGIONS = 8192,
-  MAX_CODE = 24,
+  MAX_CODE = 64,
   MAX_PINS = MAX_THREADS * 6,
   MAX_RETRIES = 16,
   BUSY_SHARE = 20,          // the program works if it uses more than one part in this many of a processor
@@ -39,6 +39,7 @@ enum {
   SMALL_WINDOW = 128,       // address range to look at once, in pages, where there is something
   CODE_GROWTH_PAGES = 1024, // give code pages back when this many came in, while busy
   CODE_IDLE_PAGES = 64,     // or when idle
+  FREEZE_PAGE_NS = 60000,   // estimated cost per page of compressing everything, and putting it back
   WAKE_PAGE_NS = 10000,     // estimated cost per page of putting everything back
   MIN_WAKE_PAGES = 512,
   FAULT_NS = 11000, // of putting back one page on demand
@@ -53,7 +54,7 @@ enum {
   TICK_FROZEN_US = 250000, // and once it is frozen
   QUIET_US = 250000,       // freeze when the program used less than one part in QUIET_SHARE of this time
   QUIET_SHARE = 50,
-  CREDIT_SHARE = 50,      // but spend at most one part in this many of the time on saving memory
+  CREDIT_SHARE = 20,      // but spend at most one part in this many of the time on saving memory
   MAX_CREDIT_US = 100000, // which can be saved up
   REFREEZE_PAGES = 64,    // evict what has come back when it is more than this
   REFREEZE_US = 400000,   // but not more often than this
@@ -80,7 +81,9 @@ enum {
   SYS_WRITE = 1,
   SYS_OPEN = 2,
   SYS_CLOSE = 3,
+  SYS_STAT = 4,
   SYS_FSTAT = 5,
+  SYS_LSTAT = 6,
   SYS_POLL = 7,
   SYS_LSEEK = 8,
   SYS_MMAP = 9,
@@ -92,13 +95,17 @@ enum {
   SYS_IOCTL = 16,
   SYS_PREAD64 = 17,
   SYS_PWRITE64 = 18,
+  SYS_ACCESS = 21,
   SYS_SCHED_YIELD = 24,
   SYS_MADVISE = 28,
   SYS_NANOSLEEP = 35,
   SYS_GETPID = 39,
   SYS_SENDTO = 44,
   SYS_RECVFROM = 45,
+  SYS_EXIT = 60,
   SYS_FCNTL = 72,
+  SYS_READLINK = 89,
+  SYS_GETRUSAGE = 98,
   SYS_RT_SIGSUSPEND = 130,
   SYS_SIGALTSTACK = 131,
   SYS_PRCTL = 157,
@@ -111,11 +118,16 @@ enum {
   SYS_EPOLL_WAIT = 232,
   SYS_EPOLL_CTL = 233,
   SYS_TGKILL = 234,
+  SYS_OPENAT = 257,
+  SYS_NEWFSTATAT = 262,
+  SYS_READLINKAT = 267,
+  SYS_FACCESSAT = 269,
   SYS_EPOLL_PWAIT = 281,
   SYS_TIMERFD_SETTIME = 286,
-  SYS_OPENAT = 257,
   SYS_RT_TGSIGQUEUEINFO = 297,
   SYS_USERFAULTFD = 323,
+  SYS_STATX = 332,
+  SYS_FACCESSAT2 = 439,
   SYS_EPOLL_PWAIT2 = 441,
 };
 enum { PROT_NONE = 0, PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4 };
@@ -877,7 +889,7 @@ struct access {
   u8 argument, count;
   u16 size;
 };
-enum { NONE = 255, TIME = 16, ADDRESS = 128, TEXT = 0xffff };
+enum { NONE = 255, TIME = 16, ADDRESS = 128, STATUS = 144, TEXT = 0xffff };
 static const struct access accesses[] = {
     {SYS_FUTEX, 0, NONE, 4},
     {SYS_FUTEX, 3, NONE, TIME},
@@ -910,8 +922,26 @@ static const struct access accesses[] = {
     {SYS_GETTID, 0, NONE, 0},
     {SYS_SCHED_YIELD, 0, NONE, 0},
     {SYS_EXIT_GROUP, 0, NONE, 0},
+    {SYS_EXIT, 0, NONE, 0}, // the kernel also clears the thread's id, which is in its control block
     {SYS_OPENAT, 1, NONE, TEXT},
-    {SYS_FSTAT, 1, NONE, 144},
+    {SYS_FSTAT, 1, NONE, STATUS},
+    {SYS_STAT, 0, NONE, TEXT},
+    {SYS_STAT, 1, NONE, STATUS},
+    {SYS_LSTAT, 0, NONE, TEXT},
+    {SYS_LSTAT, 1, NONE, STATUS},
+    {SYS_NEWFSTATAT, 1, NONE, TEXT},
+    {SYS_NEWFSTATAT, 2, NONE, STATUS},
+    {SYS_STATX, 1, NONE, TEXT},
+    {SYS_STATX, 4, NONE, 256},
+    {SYS_ACCESS, 0, NONE, TEXT},
+    {SYS_FACCESSAT, 1, NONE, TEXT},
+    {SYS_FACCESSAT2, 1, NONE, TEXT},
+    {SYS_READLINK, 0, NONE, TEXT},
+    {SYS_READLINK, 1, 2, 1},
+    {SYS_READLINKAT, 1, NONE, TEXT},
+    {SYS_READLINKAT, 2, 3, 1},
+    {SYS_GETDENTS64, 1, 2, 1},
+    {SYS_GETRUSAGE, 1, NONE, STATUS},
     {SYS_PREAD64, 1, 2, 1},
     {SYS_LSEEK, 0, NONE, 0},
     {SYS_TGKILL, 0, NONE, 0},
@@ -1642,6 +1672,18 @@ static int begin_freeze(struct state *s, struct workspace *w) {
   pin_archive(w, &s->previous);
   return 1;
 }
+/** Programs can ask the kernel to never let memory become executable again (PR_SET_MDWE). Then code can't be made
+ *  inaccessible for a while, and stays as it is. */
+static void pin_locked_code(struct workspace *w) {
+  const long get_policy = 66; // PR_GET_MDWE. Older kernels don't know it, and return an error.
+  const long refuse_gain = 1; // PR_MDWE_REFUSE_EXEC_GAIN
+  long policy = CALL5(SYS_PRCTL, get_policy, 0, 0, 0, 0);
+  if (is_error(policy) || !(policy & refuse_gain)) return;
+  for (u32 i = 0; i < w->mapping_count; i++) {
+    const struct mapping *m = &w->mappings[i];
+    if (m->protection & PROT_EXEC) pin(w, m->start, m->end);
+  }
+}
 /** Everything before the first page can go. The caller holds the lock, but it is released in between. Returns 0 if the
  *  program isn't as quiet as it seemed. */
 static int prepare_freeze(struct state *s, struct workspace *w) {
@@ -1654,6 +1696,7 @@ static int prepare_freeze(struct state *s, struct workspace *w) {
     take_lock(s);
     // The threads may have changed something until they took part.
     if (!ready || !s->frozen || !read_mappings(w)) return 0;
+    pin_locked_code(w);
   }
   return for_each_thread(s, w, pin_thread);
 }
@@ -1710,13 +1753,14 @@ static void drop_code(struct state *s) {
     CALL3(SYS_MADVISE, s->code[i].start, s->code[i].end - s->code[i].start, MADV_DONTNEED);
   }
 }
-/** Everything mapped from a file that nobody writes to. */
+/** Everything mapped from a file that nobody writes to. Programs may map more of it later. */
 static void find_code(struct state *s) {
   struct reader r;
   struct mapping m;
   struct line line;
   struct workspace *w = open_workspace();
   if (!w) return;
+  s->code_count = 0;
   open_reader(&r, "/proc/self/maps");
   while (s->code_count < MAX_CODE && next_mapping(&r, &m, &line)) {
     int constant = line.name == '/' && (m.protection & PROT_READ) && !(m.protection & PROT_WRITE);
@@ -1763,6 +1807,7 @@ static void free_archive_safely(struct state *s) {
 }
 static void go_to_sleep(struct state *s, struct trimmer *t, u64 now) {
   u64 before = cpu_ns();
+  find_code(s);
   int done = freeze(s);
   t->credit_ns -= (long)(cpu_ns() - before) * 2; // waking costs something too
   start_quiet(t, now);
@@ -1792,15 +1837,24 @@ static void after_waking(struct state *s, struct trimmer *t, u64 now, u64 cpu) {
 static int came_back(const struct state *s, const struct trimmer *t, u64 now) {
   return s->restored_pages > REFREEZE_PAGES && now - t->last_freeze > REFREEZE_US * US;
 }
+/** Freezing pays off if the program stays quiet for longer than it takes. Nobody knows, but if it has been quiet for
+ * that long already, it is likely. Otherwise, a program that waits for something while it starts would be frozen there.
+ */
+static u64 patience_ns(void) {
+  u64 all = 0;
+  u64 file = 0;
+  resident_pages(&all, &file);
+  return max(QUIET_US * US, (all - min(file, all)) * FREEZE_PAGE_NS);
+}
 /** Saves memory where it is worth it. */
 static void save_memory(struct state *s, struct trimmer *t, u64 now, int busy) {
   int frozen = t->was_frozen;
   int affordable = t->credit_ns > 0;
-  // Few pages of code come in while frozen, so there it costs next to nothing.
-  if (frozen || affordable) trim_code(s, t, busy ? CODE_GROWTH_PAGES : CODE_IDLE_PAGES);
+  // Few pages of code come in while it is frozen or does little, so there it costs next to nothing.
+  if (frozen || affordable || !busy) trim_code(s, t, busy ? CODE_GROWTH_PAGES : CODE_IDLE_PAGES);
   if (!affordable || s->hopeless) return;
   if (frozen && came_back(s, t, now)) freeze_again(s, t);
-  if (!frozen && now - t->quiet_since > QUIET_US * US) go_to_sleep(s, t, now);
+  if (!frozen && now - t->quiet_since > patience_ns()) go_to_sleep(s, t, now);
 }
 static void tick(struct state *s, struct trimmer *t) {
   u64 now = now_ns();
