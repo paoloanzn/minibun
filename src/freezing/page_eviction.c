@@ -171,7 +171,7 @@ static uint64_t max_pages(void) {
 /** Pages that have changed leave holes, and there is room for more pages than there turned out to be. So once these add
  *  up, everything moves to a new archive. */
 static void fill_holes(struct archive *a) {
-  enum { HOLES_SHARE = 8, LISTS = 3, SPARE = 64 }; // at most one part in this many of the data
+  enum { HOLES_SHARE = 32, LISTS = 3, SPARE = 64 }; // at most one part in this many of the data
   uint64_t used = 0;
   for (uint64_t i = 0; i < a->count; i++) used += a->sizes[i];
   struct archive tidy;

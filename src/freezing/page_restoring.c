@@ -12,6 +12,14 @@ enum {
   FAULT_NS = 11000, // and of putting back one page on demand
 };
 
+/** The last accesses that didn't look like ours, one per thread. */
+enum { SLOTS = 16 };
+static struct {
+  struct touch touch;
+  uint32_t wake_ups;
+} seen[SLOTS];
+static struct frozen_memory memory; // after everything else, because most of it is never used
+
 void take_lock(struct lock *lock) {
   int expected = 0;
   if (__atomic_compare_exchange_n(&lock->taken, &expected, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
@@ -33,10 +41,7 @@ void take_lock_patiently(struct lock *lock) {
   take_lock(lock);
 }
 
-struct frozen_memory *frozen_memory(void) {
-  static struct frozen_memory memory;
-  return &memory;
-}
+struct frozen_memory *frozen_memory(void) { return &memory; }
 int prepare_frozen_memory(uint64_t seed) {
   struct frozen_memory *f = frozen_memory();
   prepare_unpacking();
@@ -136,11 +141,6 @@ void wake_if_expensive(struct frozen_memory *f) {
 /** Another thread may have put the page back between the fault and here. So a fault that isn't ours is tried once
  *  more, before we believe it. */
 static int seen_before(const struct touch *t, uint32_t wake_ups) {
-  enum { SLOTS = 16 };
-  static struct {
-    struct touch touch;
-    uint32_t wake_ups;
-  } seen[SLOTS];
   uint32_t slot = t->thread % SLOTS;
   const struct touch *last = &seen[slot].touch;
   int same = last->thread == t->thread && last->address == t->address && last->instruction == t->instruction &&

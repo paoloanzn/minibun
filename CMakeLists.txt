@@ -40,9 +40,9 @@ set(RUNTIME_SOURCES
     src/compression/page_codec.c
     src/freezing/idle_detector.c
     src/freezing/page_eviction.c
-    src/freezing/page_restoring.c
     src/interception/system_calls_${OS}.c
-    src/interception/touched_pages_${OS}.c)
+    src/interception/touched_pages_${OS}.c
+    src/freezing/page_restoring.c) # last, because it has the largest variables
 # ---- The patcher, which contains the above. ${PATCHER} is its name, the rest are definitions for the runtime.
 set(PATCHER_SOURCES src/patcher/command_line.cpp src/patcher/${FORMAT}.cpp)
 if(OS STREQUAL linux)

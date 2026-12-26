@@ -44,20 +44,14 @@ void sleep_ns(uint64_t duration) {
 
 // ---------------------------------------------------------------- looking at them
 
-/** What the threads' system calls access while they sleep. */
-enum { MAX_USED = 512 };
-struct survey {
-  uint32_t used_count, idle_workers;
-  struct range used[MAX_USED];
-};
-static struct survey survey;
+static uint32_t idle_workers; // threads that the system keeps ready to run code of its own
 
 /** The mapping that contains an address. Returns 0 if there is none. */
-static int find_mapping(uint64_t address, struct range *found, struct vm_region_submap_info_64 *info) {
+static int find_mapping(uint64_t address, struct range *found, struct vm_region_submap_short_info_64 *info) {
   mach_vm_address_t start = address;
   mach_vm_size_t size = 0;
   natural_t depth = 0;
-  mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+  mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
   if (mach_vm_region_recurse(mach_task_self(), &start, &size, &depth, (vm_region_recurse_info_t)info, &count)) return 0;
   *found = (struct range){start, start + size};
   return start <= address;
@@ -65,14 +59,14 @@ static int find_mapping(uint64_t address, struct range *found, struct vm_region_
 static int is_in_program(uint64_t address) {
   if (address >= (uint64_t)program_header() && address < (uint64_t)minibun_image) return 1;
   struct range mapping;
-  struct vm_region_submap_info_64 info;
+  struct vm_region_submap_short_info_64 info;
   return find_mapping(address, &mapping, &info) && info.user_tag == VM_MEMORY_JAVASCRIPT_JIT_EXECUTABLE_ALLOCATOR;
 }
 /** Gives back what earlier, deeper calls left on the stack of a stopped thread. That splits its mapping, so there can
  *  be more of them below. */
 static void discard_dead_stack(struct memory_map *map, uint64_t stack_pointer) {
   struct range part;
-  struct vm_region_submap_info_64 info;
+  struct vm_region_submap_short_info_64 info;
   uint64_t end = PAGE_DOWN(stack_pointer - 1024);
   while (find_mapping(end - 1, &part, &info) && info.user_tag == VM_MEMORY_STACK &&
          info.protection == (VM_PROT_READ | VM_PROT_WRITE)) {
@@ -95,16 +89,14 @@ static int check_thread(struct memory_map *map, thread_t thread) {
   uint64_t instruction = (uint64_t)arm_thread_state64_get_pc(state);
   // New ones, and those of the system that wait for work, haven't run anything yet.
   if (!arm_thread_state64_get_fp(state) && !arm_thread_state64_get_lr(state)) {
-    survey.idle_workers++;
+    idle_workers++;
     return 1;
   }
   struct range used[MAX_POINTERS];
   if (!is_after_system_call(instruction)) return is_in_program(instruction);
   if (!find_accesses((int)state.__x[16], state.__x, used)) return 0;
   for (uint32_t i = 0; i < MAX_POINTERS; i++) {
-    if (used[i].start == used[i].end) continue;
-    if (survey.used_count == MAX_USED) return 0;
-    survey.used[survey.used_count++] = used[i];
+    pin(map, used[i].start, used[i].end);
   }
   discard_dead_stack(map, (uint64_t)arm_thread_state64_get_sp(state));
   return 1;
@@ -154,7 +146,7 @@ static uint32_t paused_count;
  *  the threads has. */
 static int survey_threads(struct memory_map *map) {
   if (!list_threads(&paused)) return 0;
-  survey.used_count = survey.idle_workers = 0;
+  idle_workers = 0;
   paused_count = suspend_threads(&paused);
   if (paused_count == paused.count && check_threads(map, &paused)) return 1;
   resume_threads();
@@ -166,30 +158,26 @@ void resume_threads(void) {
   }
   release_list(&paused);
 }
-int has_idle_workers(void) { return survey.idle_workers != 0; }
+int has_idle_workers(void) { return idle_workers != 0; }
 int stop_threads(struct memory_map *map, uint32_t freeze_number) {
   (void)freeze_number;
   if (!survey_threads(map)) return 0;
   drop_clean_pages(map);
-#ifdef TRACE
-  extern void probe_regions(const struct memory_map *);
-  probe_regions(map);
-#endif
   resume_threads();
   return 1;
 }
-static int pin_used(struct memory_map *map) {
-  for (uint32_t i = 0; i < survey.used_count; i++) pin(map, survey.used[i].start, survey.used[i].end);
+/** The system calls of the threads are pinned already. */
+static int pin_more(struct memory_map *map) {
   pin_signal_stacks(map);
   return map->pin_count < MAX_PINS;
 }
 int pin_threads(struct memory_map *map, uint32_t freeze_number, int again) {
-  return (!again || stop_threads(map, freeze_number)) && pin_used(map);
+  return (!again || stop_threads(map, freeze_number)) && pin_more(map);
 }
 int pause_threads(struct memory_map *map) {
   if (!survey_threads(map)) return 0;
   // We need the lock next, so none of them may have it.
-  if (!is_lock_taken(&frozen_memory()->lock) && pin_used(map)) return 1;
+  if (!is_lock_taken(&frozen_memory()->lock) && pin_more(map)) return 1;
   resume_threads();
   return 0;
 }

@@ -90,7 +90,8 @@ struct clean {
 struct mac_memory_map {
   struct memory_map map;
   struct ranges variables; // sorted
-  struct ranges needed;    // those of our own threads, and what the dynamic linker protects specially
+  struct ranges special;   // those of the dynamic linker, and what it protects specially: we don't write there
+  struct ranges needed;    // those of our own threads, which can't do without for a moment
   struct clean clean[MAX_CLEAN];
   uint32_t clean_count;
 };
@@ -117,12 +118,16 @@ static void add_needed(const struct segment_command_64 *s, uint64_t start, void 
 static void add_variables_of(const struct segment_command_64 *s, uint64_t start, void *map) {
   struct mac_memory_map *m = map;
   if (!is_changeable(s)) return;
-  int special = !strncmp(s->segname, "__TPRO_CONST", sizeof s->segname);
-  add_range(special ? &m->needed : &m->variables, range_of(s, start));
+  add_range(&m->variables, range_of(s, start));
+  if (!strncmp(s->segname, "__TPRO_CONST", sizeof s->segname)) add_range(&m->special, range_of(s, start));
 }
-static int is_needed(const struct mac_memory_map *m, struct range range) {
-  for (uint32_t i = 0; i < m->needed.count; i++) {
-    if (m->needed.list[i].start < range.end && range.start < m->needed.list[i].end) return 1;
+static void add_linker(const struct segment_command_64 *s, uint64_t start, void *map) {
+  add_variables_of(s, start, map);
+  if (is_changeable(s)) add_range(&((struct mac_memory_map *)map)->special, range_of(s, start));
+}
+static int is_part_of(const struct ranges *r, struct range range) {
+  for (uint32_t i = 0; i < r->count; i++) {
+    if (r->list[i].start < range.end && range.start < r->list[i].end) return 1;
   }
   return 0;
 }
@@ -138,11 +143,11 @@ static void find_images(void) {
 /** Returns 0 if we don't know enough. */
 static int find_variables(struct mac_memory_map *m) {
   if (!kernel_library) return 0;
-  for_each_segment((const struct mach_header_64 *)images->dyldImageLoadAddress, add_needed, m);
+  for_each_segment((const struct mach_header_64 *)images->dyldImageLoadAddress, add_linker, m);
   for_each_segment(kernel_library, add_needed, m);
   for (uint32_t i = 0; i < first_images; i++)
     for_each_segment((const struct mach_header_64 *)images->infoArray[i].imageLoadAddress, add_variables_of, m);
-  return m->needed.count < MAX_RANGES && m->variables.count < MAX_RANGES;
+  return m->variables.count < MAX_RANGES; // which has all of them
 }
 /** Libraries of the system use their memory in system calls that we don't see. But none of those that a Bun program
  *  starts with does so on its own, only when the program calls a function that might. */
@@ -169,104 +174,38 @@ void drop_clean_pages(const struct memory_map *map) {
     protect(c->range.start, size, (uint32_t)c->protection);
   }
 }
-#ifdef TRACE
-static uint64_t probe_resident(void) {
-  task_vm_info_data_t info = {0};
-  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-  task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
-  return info.resident_size;
-}
-void probe_regions(const struct memory_map *);
-struct probe {
-  struct range r;
-  int *kernel;
-};
-static void probe_kernel(const struct segment_command_64 *s, uint64_t start, void *c) {
-  const struct probe *p = c;
-  if (is_changeable(s) && PAGE_DOWN(start) < p->r.end && PAGE_UP(start + s->vmsize) > p->r.start) *p->kernel = 1;
-}
-void probe_regions(const struct memory_map *map) {
-  static int calls;
-  const struct mac_memory_map *m = (const struct mac_memory_map *)map;
-  region_info info;
-  mach_vm_size_t size = 0;
-  if (++calls != 8) return;
-  drop_code();
-  LOG("@q", "all", 0, 0, probe_resident() >> 10, 0, 0);
-  for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
-    const struct range r = {at, at + size};
-    if (info.is_submap || !info.protection) continue;
-    uint64_t here = (uint64_t)&info;
-    if ((here >= r.start && here < r.end) || ((uint64_t)map >= r.start && (uint64_t)map < r.end) || is_needed(m, r) ||
-        (r.start < (uint64_t)minibun_image_end && r.end > (uint64_t)minibun_image)) {
-      LOG("@q", "skipped", at, info.user_tag, size >> 10, info.protection, info.max_protection);
-      continue;
-    }
-    uint64_t before = probe_resident();
-    if (mach_vm_protect(mach_task_self(), at, size, FALSE, VM_PROT_NONE)) {
-      LOG("@q", "refused", at, info.user_tag, size >> 10, info.protection, info.max_protection);
-      continue;
-    }
-    if (mach_vm_protect(mach_task_self(), at, size, FALSE, info.protection))
-      LOG("@q", "broken", at, info.user_tag, size >> 10, info.protection, info.max_protection);
-    uint64_t after = probe_resident();
-    if (after < before)
-      LOG("@q", info.external_pager ? "file" : "anonymous", at, info.user_tag, (before - after) >> 10, info.protection,
-          info.max_protection);
-  }
-  // page by page in what is needed, except by us
-  for (uint32_t i = 0; i < m->needed.count; i++) {
-    const struct range r = m->needed.list[i];
-    uint64_t before = probe_resident();
-    int bad = 0;
-    int kernel = 0;
-    for_each_segment(kernel_library, probe_kernel, &(struct probe){r, &kernel});
-    if (!kernel) {
-      for (uint64_t page = r.start; page < r.end; page += PAGE) {
-        mach_vm_address_t at = page;
-        next_mapping(&at, &info);
-        if (mach_vm_protect(mach_task_self(), page, PAGE, FALSE, VM_PROT_NONE)) {
-          bad++;
-          continue;
-        }
-        if (mach_vm_protect(mach_task_self(), page, PAGE, FALSE, info.protection)) bad += 1000;
-      }
-    }
-    LOG("@q", kernel ? "kernel" : "needed", r.start, r.end, (r.end - r.start) >> 10, (before - probe_resident()) >> 10,
-        bad);
-  }
-  LOG("@q", "end", 0, 0, probe_resident() >> 10, 0, 0);
-}
-#endif
-/** Pages that are all the same as in the file, or all changed. */
-static int add_similar_pages(struct mac_memory_map *m, struct range part, const region_info *info, int changed) {
-  if (!changed) {
-    if (part.start < part.end && m->clean_count < MAX_CLEAN)
-      m->clean[m->clean_count++] = (struct clean){part, info->protection};
-    return 1;
-  }
-  for (uint64_t page = part.start; page < part.end; page += PAGE) {
-    const struct range one = {page, page + PAGE};
-    if (!is_needed(m, one) && !add_mapping(&m->map, one, info, 1)) return 0;
+/** What to do with pages. */
+enum fate { STAYS, CAN_BE_READ_AGAIN, CAN_BE_EVICTED };
+static int add_pages(struct mac_memory_map *m, struct range part, const region_info *info, enum fate fate) {
+  if (fate == CAN_BE_READ_AGAIN && part.start < part.end && m->clean_count < MAX_CLEAN)
+    m->clean[m->clean_count++] = (struct clean){part, info->protection};
+  for (uint64_t page = part.start; fate == CAN_BE_EVICTED && page < part.end; page += PAGE) {
+    if (!add_mapping(&m->map, (struct range){page, page + PAGE}, info, 1)) return 0;
   }
   return 1;
 }
-/** Most of that is still as it is in the file. */
-static int add_changed_pages(struct mac_memory_map *m, struct range all, const region_info *info) {
+/** Most of the variables are still as they are in the file. */
+static enum fate fate_of(const struct mac_memory_map *m, uint64_t page, uint64_t state) {
+  const struct range range = {page, page + PAGE};
+  if (is_part_of(&m->needed, range)) return STAYS;
+  if (!(state & PAGE_PRIVATE)) return CAN_BE_READ_AGAIN;
+  return is_part_of(&m->special, range) ? STAYS : CAN_BE_EVICTED;
+}
+static int add_part(struct mac_memory_map *m, struct range all, const region_info *info) {
   struct range part = {all.start, all.start};
-  int changed = 0; // the pages of the part
+  enum fate fate = STAYS; // of the part
   for (uint64_t at = all.start; at < all.end; at += PAGE) {
     uint64_t index = (at - all.start) / PAGE % PAGE_WINDOW;
     if (!index && !read_pages(&m->map, at, min((all.end - at) / PAGE, PAGE_WINDOW))) return 0;
-    int now = (m->map.pages[index] & PAGE_PRIVATE) != 0;
-    if (now == changed) continue;
+    enum fate now = fate_of(m, at, m->map.pages[index]);
+    if (now == fate) continue;
     part.end = at;
-    if (!add_similar_pages(m, part, info, changed)) return 0;
+    if (!add_pages(m, part, info, fate)) return 0;
     part.start = at;
-    changed = now;
+    fate = now;
   }
   part.end = all.end;
-  return add_similar_pages(m, part, info, changed);
+  return add_pages(m, part, info, fate);
 }
 /** What the region has of the program's and the libraries' variables. */
 static int add_variables(struct mac_memory_map *m, struct range region, const region_info *info) {
@@ -274,7 +213,7 @@ static int add_variables(struct mac_memory_map *m, struct range region, const re
   for (uint32_t i = 0; i < m->variables.count; i++) {
     const struct range part = {max(m->variables.list[i].start, done), min(m->variables.list[i].end, region.end)};
     if (part.start >= part.end) continue;
-    if (!add_changed_pages(m, part, info)) return 0;
+    if (!add_part(m, part, info)) return 0;
     done = part.end;
   }
   return 1;
@@ -284,7 +223,7 @@ static int is_plain_memory(const struct mac_memory_map *m, struct range range, c
   const struct range program = {(uint64_t)program_header(), (uint64_t)minibun_image_end};
   int is_private = info->share_mode == SM_PRIVATE || info->share_mode == SM_PRIVATE_ALIASED;
   return !info->user_tag && !info->external_pager && is_private &&
-         (range.start >= program.end || range.end <= program.start) && !is_needed(m, range);
+         (range.start >= program.end || range.end <= program.start) && !is_part_of(&m->variables, range);
 }
 /** Whether the pages belong to a file or to another program. */
 static int is_from_elsewhere(const region_info *info) {
@@ -298,7 +237,8 @@ static int add_region_of_kind(struct mac_memory_map *m, struct range range, cons
     return info->external_pager || info->protection != both || add_mapping(&m->map, range, info, 0);
   }
   if (!system_idle) return 1;
-  if (info->max_protection == VM_PROT_READ && is_from_elsewhere(info)) return add_similar_pages(m, range, info, 0);
+  if (info->max_protection == VM_PROT_READ && is_from_elsewhere(info))
+    return add_pages(m, range, info, CAN_BE_READ_AGAIN);
   if ((info->max_protection & both) != both) return 1;
   if (is_malloc(info->user_tag) || (info->protection == both && is_plain_memory(m, range, info)))
     return add_mapping(&m->map, range, info, 1);
@@ -309,7 +249,7 @@ int read_mappings(struct memory_map *map) {
   region_info info;
   mach_vm_size_t size = 0;
   int system_idle = is_system_idle();
-  map->mapping_count = m->clean_count = m->needed.count = m->variables.count = 0;
+  map->mapping_count = m->clean_count = m->needed.count = m->special.count = m->variables.count = 0;
   if (system_idle && !find_variables(m)) system_idle = 0;
   for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
     if (!add_region_of_kind(m, (struct range){at, at + size}, &info, system_idle)) return 0;
