@@ -40,6 +40,7 @@ jobs:
             }
           }
           E
+          cc -O2 -w -include locale.h ../probe/drop.c -o drop; codesign -d --entitlements - ./drop 2>&1 | tail -1; ./drop || echo "drop: $?"
           cc -O2 use.c -o use
           echo '#include <unistd.h>
           int main(void) { for (;;) pause(); }' > idle.c
@@ -56,5 +57,5 @@ jobs:
           sleep 10; ./use "C program" $a "C, same libraries" $b "Bun" $c "Bun, patched" $d
           for p in $a $c $d; do echo "== $p"; sudo ./pages $p; done
           echo "== detail stock"; sudo ./pages $c detail | grep "^  " | grep -v "tag 240" | awk '{print $2,$3,$4,$NF}' | sort | uniq -c | sort -rn | head -60
-          echo "== detail patched"; sudo ./pages $d detail | grep "^  " | cut -c1-110 | head -150
+          true
           kill $a $b $c $d
