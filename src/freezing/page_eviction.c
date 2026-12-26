@@ -23,6 +23,7 @@ struct pass {
   int again;       // everything is evicted already, but some pages have come back
   uint64_t window; // how much of the address space to look at next, in pages
 };
+static uint64_t t_map, t_stop, t_pause, t_evict, n_pause, n_batch;
 static struct memory_map *map_in_use; // while a freeze is in progress
 
 int is_evicting(void) { return map_in_use != 0; }
@@ -309,6 +310,7 @@ static int evict_mapping(struct frozen_memory *f, struct pass *p, struct mapping
     int frozen = f->frozen;
     if (frozen) at = evict_batch(f, p, &m, at);
     release_lock(&f->lock);
+    n_batch++;
     if (!frozen) return 0;
   }
   return 1;
@@ -318,8 +320,13 @@ static int evict_all(struct frozen_memory *f, struct pass *p, const struct mappi
   int frozen = 1;
   for (uint64_t i = 0; i < count && frozen; i++) {
     if (paused && !mappings[i].system) resume_threads();
+    uint64_t t0 = now_ns();
+    if (mappings[i].system && !paused) n_pause++;
     paused = mappings[i].system && (paused || pause_threads(p->map));
+    uint64_t t1 = now_ns();
+    t_pause += t1 - t0;
     if (paused || !mappings[i].system) frozen = evict_mapping(f, p, mappings[i]);
+    t_evict += now_ns() - t1;
   }
   if (paused) resume_threads();
   return frozen;
@@ -344,18 +351,27 @@ static int begin_freeze(struct frozen_memory *f, const struct pass *p) {
 /** Everything before the first page can go. The caller holds the lock, but it is released in between. Returns 0 if the
  *  program isn't as quiet as it seemed. */
 static int prepare_freeze(struct frozen_memory *f, const struct pass *p) {
+  t_map = t_stop = t_pause = t_evict = n_pause = n_batch = 0;
+  uint64_t t0 = now_ns();
   if (!read_mappings(p->map)) return 0;
+  t_map += now_ns() - t0;
   if (!p->again) {
     catch_touched_pages(); // each time: the program may have installed handlers since
     catch_system_calls();
     if (!begin_freeze(f, p)) return 0;
     release_lock(&f->lock);
+    t0 = now_ns();
     int ready = stop_threads(p->map, f->number);
+    t_stop += now_ns() - t0;
+    t0 = now_ns();
     take_lock(&f->lock);
     // The threads may have changed something until they took part.
     if (!ready || !f->frozen || !read_mappings(p->map)) return 0;
   }
-  return pin_threads(p->map, f->number, p->again);
+  t0 = now_ns();
+  int pinned = pin_threads(p->map, f->number, p->again);
+  t_stop += now_ns() - t0;
+  return pinned;
 }
 static int run_pass(struct frozen_memory *f, struct pass *p) {
   take_lock(&f->lock);
@@ -371,6 +387,8 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   map_in_use = 0;
   free_archive(&f->previous);
   if (f->frozen) fill_holes(&f->archive);
+  LOG("@p", "us", 0, 0, t_map / 1000, t_stop / 1000, t_pause / 1000);
+  LOG("@p", "evict", n_pause, n_batch, t_evict / 1000, f->region_count, f->restored_pages);
   LOG("@f", !done ? "failed" : p->again ? "again" : "first", 0, 0, p->map->mapping_count, f->archive.count, f->archive.size >> 10);
   release_lock(&f->lock);
   return done;
