@@ -44,10 +44,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15, bun: 1.5.0, programs: jit subprocesses mixed}
-          - {os: macos-26, bun: 1.5.0, programs: mixed subprocesses jit}
-          - {os: macos-15, bun: 1.2.23, programs: x}
-          - {os: macos-15, bun: 1.4.5, programs: x}
+          - {os: macos-15, bun: 1.2.23, programs: a}
+          - {os: macos-15, bun: 1.2.23, programs: b}
+          - {os: macos-15, bun: 1.5.0, programs: a}
+          - {os: macos-26, bun: 1.5.0, programs: a}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -59,9 +59,10 @@ jobs:
         run: cmake -S . -B build -G Ninja && cmake --build build
       - name: Hang
         run: |
-          (for round in 1 2 3 4 5; do ctest --test-dir build -j 3 --timeout 40 -R eager 2>&1 | grep "Timeout\|Failed\|passed"; done; touch done) &
-          shown=0; while [ ! -f done ]; do sleep 2; for p in $(ps -axo pid=,etime=,comm= | awk '$2 ~ /^00:(2[2-9]|3[0-9])$/ && /patched/ {print $1}'); do
-            shown=$((shown+1)); if [ $shown -lt 5 ]; then echo "@@ hung $(ps -o command=,time= -p $p)"; sudo lldb -p $p --batch -o "bt all" 2>&1 | tail -n +10 | cut -c1-140 | head -130; fi; kill -9 $p; done; done
+          (for round in $(seq 9); do ctest --test-dir build -j 3 --timeout 60 --output-on-failure -R "mixed-eager|noise-eager|heap-eager|http-eager|subprocesses-eager" > out 2>&1 || cat out; grep "mixed.*sec\|passed" out; done; touch done) &
+          shown=0; while [ ! -f done ]; do sleep 0.5; for p in $(ps -axo pid=,etime=,comm= | awk '$2 ~ /^00:(1[6-9])$/ && /patched/ {print $1}'); do
+            grep -q "^$p$" seen 2>/dev/null && continue; echo $p >> seen
+            shown=$((shown+1)); if [ $shown -lt 6 ]; then echo "@@ slow $(ps -o command=,time=,etime= -p $p)"; sample $p 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-140 | head -120; fi; done; done
   test:
     strategy:
       fail-fast: false
@@ -82,3 +83,11 @@ jobs:
         run: cmake -S . -B build -G Ninja && cmake --build build
       - name: Test
         run: ctest --test-dir build -j 3 --timeout 20 --output-on-failure
+      - name: Numbers
+        if: always()
+        run: |
+          for k in 1 2 3 4; do ctest --test-dir build -R "/memory$" -V | grep "idle:\|footprint:" | sed 's/^[0-9]*: /@n /'; done
+          echo 'Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log("up")' > a.js
+          bun build --compile a.js --outfile stock >/dev/null; ./build/minibun stock patched
+          ./stock >/dev/null & s=$!; ./patched >/dev/null & p=$!
+          for k in 5 20 40 60; do sleep $((k - ${last:-0})); last=$k; echo "@c after $k s: stock $(ps -o time=,rss= -p $s), patched $(ps -o time=,rss= -p $p)"; done; kill $s $p
