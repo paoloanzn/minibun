@@ -158,6 +158,26 @@ static uint64_t max_pages(void) {
   resident_pages(&all, &file);
   return (all - min(file, all) + 1024) * 2;
 }
+/** Pages that have changed leave holes, so once these add up, everything else moves to a new archive. */
+static void fill_holes(struct archive *a) {
+  enum { HOLES_SHARE = 8 }; // at most one part in this many of the data
+  uint64_t used = 0;
+  for (uint64_t i = 0; i < a->count; i++) used += a->sizes[i];
+  struct archive tidy;
+  if (a->size - used <= a->size / HOLES_SHARE || !allocate_archive(&tidy, a->max_count)) return;
+  for (; tidy.count < a->count; tidy.count++) {
+    const struct entry *e = &a->entries[tidy.count];
+    uint16_t size = a->sizes[tidy.count];
+    memcpy(tidy.data + tidy.size, a->data + e->offset, size);
+    tidy.entries[tidy.count] = make_entry(e->page * PAGE, e->restored, tidy.size);
+    tidy.hashes[tidy.count] = a->hashes[tidy.count];
+    tidy.sizes[tidy.count] = size;
+    tidy.size += size;
+  }
+  end_archive(&tidy);
+  free_archive(a);
+  *a = tidy;
+}
 static void pin_archive(struct memory_map *map, const struct archive *a) {
   pin(map, (uint64_t)a->entries, (uint64_t)a->entries + a->area_size);
 }
@@ -342,6 +362,7 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   take_lock(&f->lock);
   map_in_use = 0;
   free_archive(&f->previous);
+  if (f->frozen) fill_holes(&f->archive);
   release_lock(&f->lock);
   return done;
 }
