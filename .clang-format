@@ -1,0 +1,10 @@
+BasedOnStyle: LLVM
+ColumnLimit: 120
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AlwaysBreakTemplateDeclarations: false
+SeparateDefinitionBlocks: Leave
+IncludeBlocks: Regroup
+SortIncludes: CaseSensitive
+InsertNewlineAtEOF: true

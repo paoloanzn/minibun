@@ -1,0 +1,45 @@
+# Every check that isn't specific to another project, except the ones turned off here:
+#   aliases of checks that are on             cert-*, some hicpp-* and google-* have the same check under another name
+#   readability-identifier-length             s, w, t, m are explained by their type, and used on most lines
+#   modernize-use-trailing-return-type        a matter of taste
+#   bugprone-easily-swappable-parameters      addresses and sizes are all integers here
+#   performance-no-int-to-ptr                 the runtime is about addresses, which the kernel gives as numbers
+#   hicpp-no-assembler                        without libc, there is no other way to make a system call
+#   hicpp-signed-bitwise                      C's enum constants are signed, also when they are flags
+#   clang-analyzer-security.insecureAPI.Dep*  asks for memcpy_s() and such, which Linux doesn't have
+#   cppcoreguidelines-pro-bounds-*, -reinterpret-cast   executables are read as bytes, POSIX takes C arrays
+Checks: >
+  bugprone-*, cert-*, clang-analyzer-*, concurrency-*, cppcoreguidelines-*, google-*, hicpp-*, misc-*, modernize-*,
+  performance-*, portability-*, readability-*,
+  -google-readability-braces-around-statements, -hicpp-braces-around-statements, -hicpp-function-size,
+  -google-readability-function-size, -cppcoreguidelines-avoid-magic-numbers, -hicpp-no-array-decay,
+  -hicpp-member-init, -cppcoreguidelines-narrowing-conversions,
+  -readability-identifier-length, -modernize-use-trailing-return-type, -bugprone-easily-swappable-parameters,
+  -performance-no-int-to-ptr, -hicpp-no-assembler, -hicpp-signed-bitwise,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  -cppcoreguidelines-pro-bounds-*, -cppcoreguidelines-pro-type-reinterpret-cast
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*'
+CheckOptions:
+  # These define what <cstdlib>, <csignal> and <chrono> promise
+  misc-include-cleaner.IgnoreHeaders: stdlib\.h;signal\.h;bits/.*;sys/wait\.h
+  readability-function-cognitive-complexity.Threshold: 10
+  readability-function-size.StatementThreshold: 40
+  readability-function-size.LineThreshold: 50
+  readability-function-size.ParameterThreshold: 6
+  readability-function-size.NestingThreshold: 3
+  # Braces, unless it all fits on one line or is a single statement on the next
+  readability-braces-around-statements.ShortStatementLines: 2
+  readability-magic-numbers.IgnorePowersOf2IntegerValues: true
+  readability-magic-numbers.IgnoredIntegerValues: 1;2;3;4;5;6;7;8;9;10;63;100;1000;1000000;1000000000
+  readability-identifier-naming.FunctionCase: lower_case
+  readability-identifier-naming.VariableCase: lower_case
+  readability-identifier-naming.ParameterCase: lower_case
+  readability-identifier-naming.MemberCase: lower_case
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.StructCase: aNy_CasE
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.EnumConstantCase: UPPER_CASE
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
+  readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
