@@ -11,8 +11,9 @@ struct range {
 struct mapping {
   uint64_t start, end;
   uint32_t protection;
-  uint16_t anonymous; // pages read as zero once given back
-  uint16_t guarded;   // nothing can grow or merge into it from below
+  uint8_t anonymous; // pages read as zero once given back
+  uint8_t guarded;   // nothing can grow or merge into it from below
+  uint8_t system;    // libraries of the system change it without asking us, so all threads have to be stopped
 };
 
 enum { MAX_MAPPINGS = 2048, MAX_PINS = 1536, PAGE_WINDOW = 4096 };
@@ -45,6 +46,8 @@ void *allocate(uint64_t size);
 void release(void *memory, uint64_t size);
 /** These two end the program if they fail, because it would go on with wrong data. */
 void protect(uint64_t start, uint64_t size, uint32_t protection);
+/** The same for a range that is evicted, except what isn't there any more. */
+void reopen(uint64_t start, uint64_t size, uint32_t protection);
 void fill_page(uint64_t address, const uint8_t *page);
 /** Gives back an inaccessible range. It reads as zero from now on, or as what is in the file. */
 void discard(uint64_t start, uint64_t size);
@@ -57,6 +60,10 @@ int copy_out(uint64_t to, const void *from, uint64_t size);
 void find_code(void);
 void drop_code(void);
 void track_code(int on);
+#ifdef __APPLE__
+/** The same for what else can be read again, as of the last read_mappings(). All threads must be stopped. */
+void drop_clean_pages(void);
+#endif
 
 static inline uint64_t min(uint64_t a, uint64_t b) { return a < b ? a : b; }
 static inline uint64_t max(uint64_t a, uint64_t b) { return a > b ? a : b; }

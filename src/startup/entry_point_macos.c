@@ -23,6 +23,7 @@ __attribute__((used, section("__TEXT,__minibun"))) static const volatile struct 
   int64_t program;        // where its header is
   int64_t main;           // its own one
   int64_t find;           // where the program has the address of dlsym()
+  int64_t known;          // whether the patcher knows all functions that it imports
   char names[NAMES_SIZE]; // of the functions that we import
 } header = {.magic = {'m', 'i', 'n', 'i', 'b', 'u', 'n', '1'}};
 
@@ -30,6 +31,7 @@ extern HIDDEN uint64_t imports[] __asm("section$start$__DATA_CONST$__got");
 extern HIDDEN uint64_t imports_end[] __asm("section$end$__DATA_CONST$__got");
 
 const uint8_t *program_header(void) { return minibun_image + header.program; }
+int is_program_known(void) { return header.known != 0; }
 
 /** The dynamic linker doesn't know that we import anything. The patcher has left the place of each name instead. */
 static void link_imports(void) {

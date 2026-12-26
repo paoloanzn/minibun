@@ -6,10 +6,12 @@
 #include "threads.h"
 
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #include <pthread.h>
 #include <stdint.h>
-#include <time.h>
+#include <sys/resource.h>
+#include <sys/time.h>
 
 // ---------------------------------------------------------------- waiting
 
@@ -20,11 +22,20 @@ enum { COMPARE_AND_WAIT = 1 };
 
 void wait_while(const int *value, int expected) { ulock_wait(COMPARE_AND_WAIT, value, (uint32_t)expected, 0); }
 void wake_waiter(const int *value) { ulock_wake(COMPARE_AND_WAIT, value, 0); }
-uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
-uint64_t cpu_ns(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID); }
+uint64_t now_ns(void) {
+  mach_timebase_info_data_t tick;
+  mach_timebase_info(&tick);
+  return mach_absolute_time() * tick.numer / tick.denom;
+}
+static uint64_t in_us(struct timeval time) { return (uint64_t)time.tv_sec * 1000000 + (uint64_t)time.tv_usec; }
+uint64_t cpu_ns(void) {
+  struct rusage usage;
+  getrusage(RUSAGE_SELF, &usage);
+  return (in_us(usage.ru_utime) + in_us(usage.ru_stime)) * US;
+}
 void sleep_ns(uint64_t duration) {
-  const struct timespec pause = {0, (long)duration};
-  nanosleep(&pause, 0);
+  static const int never = 0;
+  ulock_wait(COMPARE_AND_WAIT, &never, 0, (uint32_t)max(duration / US, 1));
 }
 
 // ---------------------------------------------------------------- looking at them
@@ -32,7 +43,7 @@ void sleep_ns(uint64_t duration) {
 /** What the threads' system calls access while they sleep. */
 enum { MAX_USED = 512 };
 struct survey {
-  uint32_t used_count;
+  uint32_t used_count, idle_workers;
   struct range used[MAX_USED];
 };
 static struct survey survey;
@@ -79,7 +90,10 @@ static int check_thread(struct memory_map *map, thread_t thread) {
   if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, &count)) return 0;
   uint64_t instruction = (uint64_t)arm_thread_state64_get_pc(state);
   // New ones, and those of the system that wait for work, haven't run anything yet.
-  if (!arm_thread_state64_get_fp(state) && !arm_thread_state64_get_lr(state)) return 1;
+  if (!arm_thread_state64_get_fp(state) && !arm_thread_state64_get_lr(state)) {
+    survey.idle_workers++;
+    return 1;
+  }
   struct range used[MAX_POINTERS];
   if (!is_after_system_call(instruction)) return is_in_program(instruction);
   if (!find_accesses((int)state.__x[16], state.__x, used)) return 0;
@@ -129,30 +143,44 @@ static int check_threads(struct memory_map *map, const struct thread_list *list)
   }
   return fine;
 }
-/** Stops all threads at once, and looks at each. Until they go on, only the kernel may be called: any function of the
- *  system might wait for a lock that one of them has. */
+static struct thread_list paused;
+static uint32_t paused_count;
+/** Until resume_threads(), only the kernel may be called: any function of the system might wait for a lock that one of
+ *  the threads has. */
 static int survey_threads(struct memory_map *map) {
-  struct thread_list list;
-  if (!list_threads(&list)) return 0;
-  survey.used_count = 0;
-  uint32_t stopped = suspend_threads(&list);
-  int fine = stopped == list.count && check_threads(map, &list);
-  for (uint32_t i = 0; i < stopped; i++) {
-    if (list.threads[i]) thread_resume(list.threads[i]);
-  }
-  release_list(&list);
-  return fine;
+  if (!list_threads(&paused)) return 0;
+  survey.used_count = survey.idle_workers = 0;
+  paused_count = suspend_threads(&paused);
+  if (paused_count == paused.count && check_threads(map, &paused)) return 1;
+  resume_threads();
+  return 0;
 }
-
+void resume_threads(void) {
+  for (uint32_t i = 0; i < paused_count; i++) {
+    if (paused.threads[i]) thread_resume(paused.threads[i]);
+  }
+  release_list(&paused);
+}
+int has_idle_workers(void) { return survey.idle_workers != 0; }
 int stop_threads(struct memory_map *map, uint32_t freeze_number) {
   (void)freeze_number;
-  return survey_threads(map);
+  if (!survey_threads(map)) return 0;
+  drop_clean_pages();
+  resume_threads();
+  return 1;
 }
-int pin_threads(struct memory_map *map, uint32_t freeze_number, int again) {
-  (void)freeze_number;
-  if (again && !survey_threads(map)) return 0;
+static int pin_used(struct memory_map *map) {
   for (uint32_t i = 0; i < survey.used_count; i++) pin(map, survey.used[i].start, survey.used[i].end);
   pin_signal_stacks(map);
   return map->pin_count < MAX_PINS;
+}
+int pin_threads(struct memory_map *map, uint32_t freeze_number, int again) {
+  return (!again || stop_threads(map, freeze_number)) && pin_used(map);
+}
+int pause_threads(struct memory_map *map) {
+  if (!survey_threads(map)) return 0;
+  if (pin_used(map)) return 1;
+  resume_threads();
+  return 0;
 }
 void release_threads(void) {} // system functions look whether anything is frozen

@@ -85,7 +85,7 @@ static void refill(struct frozen_memory *f, struct entry *e) {
 void restore_page(struct frozen_memory *f, const struct mapping *region, uint64_t address) {
   struct entry *e = first_entry(&f->archive, address / PAGE);
   if (e->page == address / PAGE) refill(f, e); // there is always one more entry than counted
-  protect(PAGE_DOWN(address), PAGE, region->protection);
+  reopen(PAGE_DOWN(address), PAGE, region->protection);
   f->spent_ns += FAULT_NS;
   f->restored_pages++;
 }
@@ -121,7 +121,7 @@ void wake(struct frozen_memory *f) {
 void thaw(struct frozen_memory *f) {
   for (uint64_t i = 0; i < f->region_count; i++) {
     const struct mapping *m = &f->regions[i];
-    protect(m->start, m->end - m->start, m->protection);
+    reopen(m->start, m->end - m->start, m->protection);
   }
   f->region_count = 0;
   f->frozen = 0;

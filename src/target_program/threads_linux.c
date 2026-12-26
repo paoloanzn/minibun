@@ -238,6 +238,11 @@ int stop_threads(struct memory_map *map, uint32_t freeze_number) {
   forget_ended_threads(freeze_number);
   return 1;
 }
+int pause_threads(struct memory_map *map) {
+  (void)map;
+  return 0; // we only evict what no one else changes
+}
+void resume_threads(void) {}
 void release_threads(void) {
   for (uint32_t i = 0; i < thread_count; i++) __atomic_store_n(&threads[i].selector, SELECTOR_ALLOW, __ATOMIC_SEQ_CST);
 }

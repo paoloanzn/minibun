@@ -215,7 +215,7 @@ static void drop_pages(const uint64_t *pages, uint64_t start, uint64_t count) {
 static int add_region(struct frozen_memory *f, struct mapping part) {
   if (f->region_count) {
     struct mapping *last = &f->regions[f->region_count - 1];
-    if (last->end == part.start && last->protection == part.protection) {
+    if (last->end == part.start && last->protection == part.protection && last->system == part.system) {
       last->end = part.end;
       return 1;
     }
@@ -303,18 +303,26 @@ static uint64_t evict_batch(struct frozen_memory *f, struct pass *p, const struc
   return part.end;
 }
 /** Returns 0 if the program woke up meanwhile. */
-static int evict_all(struct frozen_memory *f, struct pass *p, const struct mapping *mappings, uint64_t count) {
-  for (uint64_t i = 0; i < count; i++) {
-    const struct mapping m = mappings[i];
-    for (uint64_t at = m.start; at < m.end;) {
-      take_lock_patiently(&f->lock);
-      int frozen = f->frozen;
-      if (frozen) at = evict_batch(f, p, &m, at);
-      release_lock(&f->lock);
-      if (!frozen) return 0;
-    }
+static int evict_mapping(struct frozen_memory *f, struct pass *p, struct mapping m) {
+  for (uint64_t at = m.start; at < m.end;) {
+    take_lock_patiently(&f->lock);
+    int frozen = f->frozen;
+    if (frozen) at = evict_batch(f, p, &m, at);
+    release_lock(&f->lock);
+    if (!frozen) return 0;
   }
   return 1;
+}
+static int evict_all(struct frozen_memory *f, struct pass *p, const struct mapping *mappings, uint64_t count) {
+  int paused = 0;
+  int frozen = 1;
+  for (uint64_t i = 0; i < count && frozen; i++) {
+    if (paused && !mappings[i].system) resume_threads();
+    paused = mappings[i].system && (paused || pause_threads(p->map));
+    if (paused || !mappings[i].system) frozen = evict_mapping(f, p, mappings[i]);
+  }
+  if (paused) resume_threads();
+  return frozen;
 }
 
 // ---------------------------------------------------------------- freezing

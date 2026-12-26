@@ -42,7 +42,7 @@ constexpr std::string_view kLinkSegment = "__LINKEDIT";
 /** What the runtime has at the start of its section "__minibun" (see src/startup/entry_point_macos.c). */
 struct RuntimeHeader {
   std::array<char, 8> magic;
-  std::int64_t program, main, find;
+  std::int64_t program, main, find, known;
 };
 constexpr std::size_t kNamesSize = 4096; // of the names after it
 
@@ -408,6 +408,115 @@ void check(std::span<const unsigned char> file, const Layout &layout) {
     throw std::runtime_error("it is made in a way that isn't supported");
 }
 
+/** System functions that never have the kernel access memory which the program doesn't know about, as opposed to those
+ *  that src/interception/system_calls_macos.c lists. */
+constexpr std::string_view kHarmless =
+    "CCCryptorCreateWithMode CCCryptorReset CCCryptorUpdate CCHmacFinal CCHmacInit CCHmacUpdate "
+    "CCKeyDerivationPBKDF DNSServiceRefSockFD NDR_record _Block_release _DefaultRuneLocale "
+    "_NSConcreteMallocBlock _NSConcreteStackBlock _NSGetArgc _NSGetArgv _NSGetEnviron "
+    "_NSGetExecutablePath _NSGetMachExecuteHeader _Unwind_Backtrace _Unwind_GetDataRelBase _Unwind_GetIP "
+    "_Unwind_GetIPInfo _Unwind_GetLanguageSpecificData _Unwind_GetRegionStart _Unwind_GetTextRelBase "
+    "_Unwind_Resume _Unwind_SetGR _Unwind_SetIP "
+    "_ZNKSt3__119__shared_weak_count13__get_deleterERKSt9type_info _ZNKSt3__16locale9use_facetERNS0_2idE "
+    "_ZNKSt3__18ios_base6getlocEv _ZNSt3__111__call_onceERVmPvPFvS2_E _ZNSt3__112__next_primeEm "
+    "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm "
+    "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEmc "
+    "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignEmc "
+    "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6insertEmPKcm "
+    "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE7reserveEm "
+    "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9push_backEc "
+    "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEED1Ev _ZNSt3__115system_categoryEv "
+    "_ZNSt3__118condition_variable10notify_oneEv "
+    "_ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE _ZNSt3__118condition_variableD1Ev "
+    "_ZNSt3__119__shared_weak_count14__release_weakEv _ZNSt3__119__shared_weak_count4lockEv "
+    "_ZNSt3__119__shared_weak_countD2Ev _ZNSt3__14cerrE _ZNSt3__15ctypeIcE2idE _ZNSt3__15mutex4lockEv "
+    "_ZNSt3__15mutex6unlockEv _ZNSt3__15mutexD1Ev _ZNSt3__16__sortIRNS_6__lessIaaEEPaEEvT0_S5_T_ "
+    "_ZNSt3__16__sortIRNS_6__lessIhhEEPhEEvT0_S5_T_ _ZNSt3__16__sortIRNS_6__lessIiiEEPiEEvT0_S5_T_ "
+    "_ZNSt3__16__sortIRNS_6__lessIjjEEPjEEvT0_S5_T_ _ZNSt3__16__sortIRNS_6__lessImmEEPmEEvT0_S5_T_ "
+    "_ZNSt3__16__sortIRNS_6__lessIssEEPsEEvT0_S5_T_ _ZNSt3__16__sortIRNS_6__lessIttEEPtEEvT0_S5_T_ "
+    "_ZNSt3__16__sortIRNS_6__lessIxxEEPxEEvT0_S5_T_ _ZNSt3__16__sortIRNS_6__lessIyyEEPyEEvT0_S5_T_ "
+    "_ZNSt3__16chrono12steady_clock3nowEv _ZNSt3__16localeD1Ev _ZNSt3__18ios_base5clearEj "
+    "_ZNSt3__19to_stringEi _ZSt13set_terminatePFvvE _ZSt15get_new_handlerv _ZSt7nothrow _ZSt9terminatev "
+    "_ZdaPv _ZdaPvm _ZdlPv _ZdlPvm _Znam _Znwm _ZnwmRKSt9nothrow_t __clear_cache __cxa_atexit "
+    "__cxa_demangle __cxa_guard_acquire __cxa_guard_release __cxa_pure_virtual "
+    "__darwin_check_fd_set_overflow __error __exp10 __fpclassifyf __maskrune __mb_cur_max __memcpy_chk "
+    "__memmove_chk __memset_chk __pthread_fchdir __sincosf_stret __sprintf_chk __stack_chk_fail "
+    "__stack_chk_guard __stderrp __stdinp __stdoutp __strcat_chk __ulock_wake "
+    "_dispatch_source_type_mach_recv _dyld_get_image_header _dyld_get_image_name "
+    "_dyld_get_image_vmaddr_slide _dyld_image_count _exit _tlv_atexit _tlv_bootstrap abort acos acosf "
+    "acosh acoshf alarm asin asinf asinh asinhf atan atan2 atan2f atanf atanh atanhf atexit atoi "
+    "backtrace backtrace_symbols bsearch bzero calloc cbrt cbrtf cfmakeraw cfsetispeed cfsetospeed "
+    "clearerr clock clock_getres clock_gettime clock_gettime_nsec_np close close$NOCANCEL closedir cos "
+    "cosf cosh coshf dirfd dispatch_once_f dispatch_semaphore_create dispatch_semaphore_signal "
+    "dispatch_semaphore_wait dispatch_source_set_event_handler dispatch_time dladdr dlerror dup dup2 "
+    "environ exp exp2 expf expm1 expm1f fchdir fchmod fchown fdatasync fdopen feof ferror fileno flock "
+    "fmod fmodf free freeaddrinfo freeifaddrs frexp frexpf fsync ftell ftruncate getdtablesize getegid "
+    "getenv geteuid getgid getpgrp getpid getppid getpriority getprogname getsectiondata getsegbyname "
+    "getsegmentdata gettimeofday getuid host_info host_processor_info host_statistics htons hypot hypotf "
+    "hypotl inet_aton inet_ntop inet_pton isatty issetugid kill kqueue ldexp listen lldiv log log10 "
+    "log10f log1p log1pf log2 log2f logf longjmp lseek mach_absolute_time mach_approximate_time "
+    "mach_continuous_approximate_time mach_continuous_time mach_host_self mach_msg_server_once "
+    "mach_port_deallocate mach_port_insert_right mach_port_mod_refs mach_port_set_attributes "
+    "mach_task_self_ mach_thread_self mach_timebase_info malloc malloc_create_zone malloc_default_zone "
+    "malloc_good_size malloc_logger malloc_set_zone_name malloc_size malloc_zone_free "
+    "malloc_zone_from_ptr malloc_zone_malloc malloc_zone_memalign malloc_zone_pressure_relief "
+    "malloc_zone_realloc malloc_zone_register mbrtowc memchr memcmp memcpy memmove memset "
+    "memset_pattern16 memset_pattern4 memset_pattern8 nanosleep nextafter nl_langinfo ntohs "
+    "os_unfair_lock_assert_owner os_unfair_lock_lock os_unfair_lock_trylock os_unfair_lock_unlock pause "
+    "posix_memalign posix_spawn_file_actions_addchdir_np posix_spawn_file_actions_addclose "
+    "posix_spawn_file_actions_adddup2 posix_spawn_file_actions_addinherit_np "
+    "posix_spawn_file_actions_addopen posix_spawn_file_actions_destroy posix_spawn_file_actions_init "
+    "posix_spawnattr_destroy posix_spawnattr_init posix_spawnattr_setflags posix_spawnattr_setpgroup "
+    "posix_spawnattr_setsigdefault posix_spawnattr_setsigmask pow powf pthread_atfork "
+    "pthread_attr_destroy pthread_attr_init pthread_attr_setdetachstate pthread_attr_setguardsize "
+    "pthread_attr_setstack pthread_attr_setstacksize pthread_cond_broadcast pthread_cond_destroy "
+    "pthread_cond_init pthread_cond_signal pthread_cond_timedwait pthread_cond_wait pthread_create "
+    "pthread_detach pthread_equal pthread_exit pthread_get_stackaddr_np pthread_get_stacksize_np "
+    "pthread_getspecific pthread_jit_write_protect_np pthread_jit_write_protect_supported_np pthread_join "
+    "pthread_key_create pthread_key_delete pthread_mach_thread_np pthread_main_np pthread_mutex_destroy "
+    "pthread_mutex_init pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock "
+    "pthread_mutexattr_destroy pthread_mutexattr_init pthread_mutexattr_settype pthread_once "
+    "pthread_rwlock_destroy pthread_rwlock_init pthread_rwlock_rdlock pthread_rwlock_unlock "
+    "pthread_rwlock_wrlock pthread_self pthread_self_is_exiting_np pthread_set_qos_class_self_np "
+    "pthread_setcancelstate pthread_setspecific pthread_threadid_np qsort raise rand realloc sched_yield "
+    "semaphore_create semaphore_destroy semaphore_signal semaphore_wait setegid setenv seteuid setgid "
+    "setjmp setpgid setpriority setregid setreuid setsid setuid setvbuf shutdown sigaddset sigdelset "
+    "sigemptyset sigfillset signal sin sinf sinh sinhf sleep snprintf socket sprintf srand sscanf "
+    "strcasecmp strcat strchr strcmp strcpy strcspn strdup strlen strncasecmp strncmp strncpy strndup "
+    "strnlen strpbrk strrchr strspn strstr strtod strtof strtol strtold strtoll strtoul strtoull "
+    "sys_icache_invalidate tan tanf tanh tanhf task_info tcgetpgrp tcsetpgrp thread_get_state thread_info "
+    "thread_resume thread_switch time timingsafe_bcmp u_charDirection u_charType u_errorName "
+    "u_getIntPropertyValue u_getUnicodeVersion u_getVersion u_hasBinaryProperty u_isUWhiteSpace "
+    "u_strToLower u_strToUpper u_tolower u_toupper u_versionToString ubrk_clone ubrk_close ubrk_current "
+    "ubrk_first ubrk_following ubrk_getRuleStatus ubrk_isBoundary ubrk_next ubrk_preceding ubrk_previous "
+    "ubrk_setText ubrk_setUText ucal_add ucal_clear ucal_clone ucal_close ucal_get ucal_getAttribute "
+    "ucal_getDayOfWeekType ucal_getLimit ucal_getMillis ucal_set ucal_setGregorianChange ucal_setMillis "
+    "ucal_setTimeZone ucfpos_close ucfpos_constrainCategory ucfpos_constrainField ucfpos_getCategory "
+    "ucfpos_getField ucfpos_getIndexes ucfpos_reset ucol_close ucol_getAttribute ucol_getRules "
+    "ucol_setAttribute ucol_strcoll ucol_strcollUTF8 udat_applyPattern udat_clone udat_close "
+    "udat_getCalendar udat_toPattern udatpg_close udtitvfmt_close udtitvfmt_closeResult "
+    "udtitvfmt_formatCalendarToResult udtitvfmt_formatToResult udtitvfmt_resultAsValue uenum_close "
+    "uenum_count uenum_next uenum_unext ufieldpositer_close ufieldpositer_next ufmtval_getString "
+    "ufmtval_nextPosition uldn_close ulistfmt_close ulistfmt_closeResult ulistfmt_format "
+    "ulistfmt_formatStringsToResult ulistfmt_resultAsValue umask ungetc unorm2_isNormalized "
+    "unorm2_normalize unum_clone unum_close unum_formatDoubleForFields unum_setAttribute unumf_close "
+    "unumf_closeResult unumf_formatDecimal unumf_formatDouble unumf_resultGetAllFieldPositions "
+    "unumf_resultToString unumrf_close unumrf_closeResult unumrf_formatDecimalRange "
+    "unumrf_formatDoubleRange unumrf_resultAsValue unumsys_close uplrules_close ureldatefmt_close "
+    "ureldatefmt_closeResult ureldatefmt_format ureldatefmt_formatNumeric "
+    "ureldatefmt_formatNumericToResult ureldatefmt_formatToResult ureldatefmt_resultAsValue ures_close "
+    "ures_getStringByKey usleep utext_close utext_setup vsnprintf vsscanf wcrtomb wcschr wcslen wmemchr "
+    "wmemmove ";
+/** Whether we know what each function that the program imports does. The runtime has the names of the others. */
+bool knows_imports(const std::vector<Import> &imports, const Runtime &runtime) {
+  const std::string_view theirs(reinterpret_cast<const char *>(runtime.image.data()), runtime.image.size());
+  const std::string harmless = " " + std::string(kHarmless);
+  return std::all_of(imports.begin(), imports.end(), [&](const Import &import) {
+    const std::string name = import.name.substr(1);
+    return harmless.find(" " + name + " ") != std::string::npos ||
+           theirs.find('\0' + name + '\0') != std::string_view::npos;
+  });
+}
 /** Tells the runtime where things are in the program. */
 void fill_header(std::span<const unsigned char> file, const Layout &layout, Runtime &runtime) {
   const std::uint64_t address = layout.segments.back().command.vmaddr; // where the runtime goes
@@ -416,6 +525,7 @@ void fill_header(std::span<const unsigned char> file, const Layout &layout, Runt
   header.program = distance;
   header.main = distance + static_cast<std::int64_t>(read_at<entry_point_command>(file, layout.main_command).entryoff);
   header.find = static_cast<std::int64_t>(find_function(file, layout) - address);
+  header.known = knows_imports(read_imports(file, layout), runtime) ? 1 : 0;
   write_at(runtime.image, runtime.header, header);
 }
 /** Those of the program, with ours, which start at our main function. */

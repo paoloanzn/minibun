@@ -196,6 +196,7 @@ noreturn static void die(void) {
 void protect(uint64_t start, uint64_t size, uint32_t protection) {
   if (CALL3(SYS_mprotect, start, size, protection)) die();
 }
+void reopen(uint64_t start, uint64_t size, uint32_t protection) { protect(start, size, protection); }
 void fill_page(uint64_t address, const uint8_t *page) {
   if (!copy_out(address, page, PAGE)) die();
 }
