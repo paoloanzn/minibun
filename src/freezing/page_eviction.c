@@ -3,7 +3,6 @@
 #include "../compression/page_codec.h"
 #include "../interception/system_calls.h"
 #include "../interception/touched_pages.h"
-#include "../startup/entry_point.h"
 #include "../target_program/memory_map.h"
 #include "../target_program/threads.h"
 #include "page_restoring.h"
@@ -13,8 +12,8 @@
 #include <sys/mman.h>
 
 enum {
-  BATCH_PAGES = 32,   // evict this many at once. The program may have to wait for one batch.
-  SMALL_WINDOW = 128, // address range to look at once, in pages, where there is something
+  BATCH_PAGES = 32 / (PAGE / 4096), // evict this many at once. The program may have to wait for one batch.
+  SMALL_WINDOW = 128,               // address range to look at once, in pages, where there is something
 };
 
 /** One pass over the program's memory. */
@@ -26,10 +25,30 @@ struct pass {
 };
 static struct memory_map *map_in_use; // while a freeze is in progress
 
-int keep_accessible(struct range range) {
-  if (!map_in_use) return 1;
+int is_evicting(void) { return map_in_use != 0; }
+
+// ---------------------------------------------------------------- what must stay
+
+const struct mapping *mapping_at(const struct memory_map *map, uint64_t address) {
+  for (uint32_t i = 0; i < map->mapping_count; i++) {
+    if (address >= map->mappings[i].start && address < map->mappings[i].end) return &map->mappings[i];
+  }
+  return 0;
+}
+void pin(struct memory_map *map, uint64_t start, uint64_t end) {
+  if (start >= end || map->pin_count == MAX_PINS) return;
+  const struct range range = {PAGE_DOWN(start), PAGE_UP(end)};
+  for (uint32_t i = map->pin_count; i-- > 0;) { // the same as one of the last, most of the time
+    if (range.start >= map->pins[i].start && range.end <= map->pins[i].end) return;
+  }
+  map->pins[map->pin_count++] = range;
+}
+void keep_accessible(struct frozen_memory *f, struct range range) {
+  if (range.end - range.start == TEXT) range.end = range.start + text_size(f, range.start);
+  restore_range(f, range.start, range.end - range.start);
+  if (!map_in_use || range.start == range.end) return;
   pin(map_in_use, range.start, range.end);
-  return map_in_use->pin_count < MAX_PINS;
+  if (map_in_use->pin_count == MAX_PINS) wake(f);
 }
 
 // ---------------------------------------------------------------- the archive
@@ -116,12 +135,8 @@ static void free_archive(struct archive *a) {
   if (a->area_size) release(a->entries, a->area_size);
   *a = (struct archive){0};
 }
-/** Reserves room for as many pages as there can be. */
-static int allocate_archive(struct archive *a) {
-  uint64_t all = 0;
-  uint64_t file = 0;
-  resident_pages(&all, &file);
-  uint64_t pages = (all - min(file, all) + 1024) * 2;
+/** Reserves room for that many pages. */
+static int allocate_archive(struct archive *a, uint64_t pages) {
   uint64_t entries = PAGE_UP(pages * sizeof(struct entry));
   uint64_t hashes = PAGE_UP(pages * sizeof(uint64_t));
   uint64_t sizes = PAGE_UP(pages * sizeof(uint16_t));
@@ -135,6 +150,13 @@ static int allocate_archive(struct archive *a) {
   a->data = area + entries + hashes + sizes;
   end_archive(a);
   return 1;
+}
+/** As many pages as there can be. */
+static uint64_t max_pages(void) {
+  uint64_t all = 0;
+  uint64_t file = 0;
+  resident_pages(&all, &file);
+  return (all - min(file, all) + 1024) * 2;
 }
 static void pin_archive(struct memory_map *map, const struct archive *a) {
   pin(map, (uint64_t)a->entries, (uint64_t)a->entries + a->area_size);
@@ -281,12 +303,10 @@ static int evict_all(struct frozen_memory *f, struct pass *p, const struct mappi
 static int begin_freeze(struct frozen_memory *f, const struct pass *p) {
   free_archive(&f->previous);
   f->previous = f->archive;
-  if (!allocate_archive(&f->archive)) return 0;
+  if (!allocate_archive(&f->archive, max_pages())) return 0;
   f->spent_ns = 0;
   f->number++;
   f->frozen = 1;
-  pin(p->map, (uint64_t)minibun_data, (uint64_t)minibun_image_end);
-  pin(p->map, (uint64_t)p->map, (uint64_t)(p->map + 1));
   pin(p->map, (uint64_t)p->packer, (uint64_t)p->packer + PACKER_SIZE);
   pin(p->map, (uint64_t)f->regions, (uint64_t)(f->regions + MAX_REGIONS));
   pin_archive(p->map, &f->archive);
@@ -306,7 +326,6 @@ static int prepare_freeze(struct frozen_memory *f, const struct pass *p) {
     take_lock(&f->lock);
     // The threads may have changed something until they took part.
     if (!ready || !f->frozen || !read_mappings(p->map)) return 0;
-    pin_locked_code(p->map);
   }
   return pin_threads(p->map, f->number, p->again);
 }

@@ -10,6 +10,8 @@
 enum { SIZE_BITS = 4, BYTE_BITS = 8, WORD_BITS = 64 };
 enum { LITERALS = 256, COUNTS = 14, LENGTHS = 25, DISTANCES = 26, LITERAL_BITS = 11, NUMBER_BITS = 9 };
 enum { MIN_MATCH = 4, MIN_REPEAT = 2, SMALL_LENGTHS = 16, SMALL_BITS = 4, FIRST_UNALIGNED = 12 };
+/** The longest runs that there are symbols for. Only pages of more than 4 KB can have longer ones. */
+enum { MAX_LITERALS = 8191, MAX_MATCH = 8192 };
 enum { HASH_BITS = 12, MAX_CHAIN = 6, NOWHERE = 0xffff };
 
 /** How many bits each symbol takes. */
@@ -147,13 +149,14 @@ static void put_match(struct packer *p, struct match m) {
 
 static uint32_t match_length(const uint8_t *page, uint32_t a, uint32_t b) {
   uint32_t start = b;
-  while (b + WORD <= PAGE) {
+  uint32_t end = PAGE - start < MAX_MATCH ? PAGE : start + MAX_MATCH;
+  while (b + WORD <= end) {
     uint64_t difference = load64(page + a) ^ load64(page + b);
     if (difference) return b - start + (uint32_t)__builtin_ctzl(difference) / 8;
     a += WORD;
     b += WORD;
   }
-  while (b < PAGE && page[a] == page[b]) a++, b++;
+  while (b < end && page[a] == page[b]) a++, b++;
   return b - start;
 }
 static uint16_t *hash_slot(struct packer *p, uint32_t at) {
@@ -194,9 +197,8 @@ static void remember_match(struct packer *p, uint32_t at, uint32_t length) {
   uint32_t step = length < SMALL_LENGTHS ? 1 : WORD;
   for (uint32_t i = step == 1 ? at : (at + WORD - 1) / WORD * WORD; i < at + length; i += step) remember(p, i);
 }
-static uint32_t finish_packing(struct packer *p, const uint8_t *page, uint8_t *out) {
-  uint32_t size = (uint32_t)(p->out - out) + (p->bit_count ? 1 : 0);
-  if (size < PAGE) return size;
+/** For pages that don't get smaller. */
+static uint32_t copy_page(const uint8_t *page, uint8_t *out) {
   memcpy(out, page, PAGE);
   return PAGE;
 }
@@ -212,6 +214,7 @@ uint32_t pack_page(void *memory, const uint8_t *page, uint8_t *out) {
     struct match m = find_match(p, at);
     if (!m.length) {
       remember(p, at++);
+      if (at - literals > MAX_LITERALS) return copy_page(page, out);
       continue;
     }
     put_literals(p, literals, at);
@@ -221,7 +224,8 @@ uint32_t pack_page(void *memory, const uint8_t *page, uint8_t *out) {
     literals = at;
   }
   if (literals < PAGE) put_literals(p, literals, PAGE);
-  return finish_packing(p, page, out);
+  uint32_t size = (uint32_t)(p->out - out) + (p->bit_count ? 1 : 0);
+  return size < PAGE ? size : copy_page(page, out);
 }
 
 struct unpacker {

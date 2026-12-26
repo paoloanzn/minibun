@@ -1,5 +1,6 @@
 #include "idle_detector.h"
 
+#include "../compression/page_codec.h"
 #include "../target_program/memory_map.h"
 #include "../target_program/threads.h"
 #include "page_eviction.h"
@@ -12,9 +13,9 @@ enum {
   BUSY_SHARE = 20,          // the program works if it uses more than one part in this many of a processor
   CODE_PAGE_NS = 500,       // estimated cost of mapping a page of code again
   FORGET_AFTER_US = 300000, // forget the compressed pages once the program has worked this long after waking up
-  CODE_GROWTH_PAGES = 1024, // give code pages back when this many came in, while busy
-  CODE_IDLE_PAGES = 64,     // or when idle
-  FREEZE_PAGE_NS = 60000,   // estimated cost per page of compressing everything, and putting it back
+  CODE_GROWTH_PAGES = 1024 / (PAGE / 4096), // give code pages back when this many came in, while busy
+  CODE_IDLE_PAGES = 64 / (PAGE / 4096),     // or when idle
+  FREEZE_PAGE_NS = 60000 * (PAGE / 4096),   // estimated cost per page of compressing everything, and putting it back
 };
 /** When to do something about memory. */
 #ifndef MINIBUN_EAGER
@@ -24,10 +25,10 @@ enum {
   TICK_FROZEN_US = 250000, // and once it is frozen
   QUIET_US = 250000,       // freeze when the program used less than one part in QUIET_SHARE of this time
   QUIET_SHARE = 50,
-  CREDIT_SHARE = 20,      // but spend at most one part in this many of the time on saving memory
-  MAX_CREDIT_US = 100000, // which can be saved up
-  REFREEZE_PAGES = 64,    // evict what has come back when it is more than this
-  REFREEZE_US = 400000,   // but not more often than this
+  CREDIT_SHARE = 20,                   // but spend at most one part in this many of the time on saving memory
+  MAX_CREDIT_US = 100000,              // which can be saved up
+  REFREEZE_PAGES = 64 / (PAGE / 4096), // evict what has come back when it is more than this
+  REFREEZE_US = 400000,                // but not more often than this
 };
 #else
 /** For tests: at every opportunity, whatever it costs. */

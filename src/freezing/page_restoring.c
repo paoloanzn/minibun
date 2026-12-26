@@ -7,12 +7,31 @@
 #include <stdint.h>
 
 enum {
-  WAKE_PAGE_NS = 10000, // estimated cost per page of putting everything back
-  MIN_WAKE_PAGES = 512,
+  WAKE_PAGE_NS = 10000 * (PAGE / 4096), // estimated cost per page of putting everything back
+  MIN_WAKE_PAGES = 512 / (PAGE / 4096),
   FAULT_NS = 11000, // and of putting back one page on demand
 };
 
 static uint8_t contents[PAGE + WORD]; // for one at a time, by whoever has the lock
+
+void take_lock(struct lock *lock) {
+  int expected = 0;
+  if (__atomic_compare_exchange_n(&lock->taken, &expected, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+  while (__atomic_exchange_n(&lock->taken, 2, __ATOMIC_ACQUIRE)) wait_while(&lock->taken, 2);
+}
+void release_lock(struct lock *lock) {
+  if (__atomic_exchange_n(&lock->taken, 0, __ATOMIC_RELEASE) == 2) wake_waiter(&lock->taken);
+}
+void take_lock_urgently(struct lock *lock) {
+  __atomic_fetch_add(&lock->waiting, 1, __ATOMIC_SEQ_CST);
+  take_lock(lock);
+  __atomic_fetch_sub(&lock->waiting, 1, __ATOMIC_SEQ_CST);
+}
+void take_lock_patiently(struct lock *lock) {
+  const uint64_t pause = 20 * US;
+  while (__atomic_load_n(&lock->waiting, __ATOMIC_RELAXED)) sleep_ns(pause);
+  take_lock(lock);
+}
 
 struct frozen_memory *frozen_memory(void) {
   static struct frozen_memory memory;
@@ -26,7 +45,8 @@ int prepare_frozen_memory(uint64_t seed) {
   return f->regions != 0;
 }
 
-struct mapping *find_region(struct frozen_memory *f, uint64_t address) {
+/** The index of the first region that ends after `address`. */
+static uint64_t next_region(const struct frozen_memory *f, uint64_t address) {
   uint64_t low = 0;
   uint64_t high = f->region_count;
   while (low < high) {
@@ -34,7 +54,15 @@ struct mapping *find_region(struct frozen_memory *f, uint64_t address) {
     if (address >= f->regions[middle].end) low = middle + 1;
     else high = middle;
   }
-  return low < f->region_count && f->regions[low].start <= address ? &f->regions[low] : 0;
+  return low;
+}
+struct mapping *find_region(struct frozen_memory *f, uint64_t address) {
+  uint64_t i = next_region(f, address);
+  return i < f->region_count && f->regions[i].start <= address ? &f->regions[i] : 0;
+}
+int is_frozen_range(struct frozen_memory *f, uint64_t start, uint64_t size) {
+  uint64_t i = next_region(f, start);
+  return i < f->region_count && f->regions[i].start < start + size;
 }
 struct entry *first_entry(const struct archive *a, uint64_t page) {
   uint64_t low = 0;
@@ -102,4 +130,31 @@ void thaw(struct frozen_memory *f) {
 }
 void wake_if_expensive(struct frozen_memory *f) {
   if (f->spent_ns > max(f->archive.count, MIN_WAKE_PAGES) * WAKE_PAGE_NS) wake(f);
+}
+/** Another thread may have put the page back between the fault and here. So a fault that isn't ours is tried once
+ *  more, before we believe it. */
+static int seen_before(const struct touch *t, uint32_t wake_ups) {
+  enum { SLOTS = 16 };
+  static struct {
+    struct touch touch;
+    uint32_t wake_ups;
+  } seen[SLOTS];
+  uint32_t slot = t->thread % SLOTS;
+  const struct touch *last = &seen[slot].touch;
+  int same = last->thread == t->thread && last->address == t->address && last->instruction == t->instruction &&
+             seen[slot].wake_ups == wake_ups;
+  seen[slot].touch = *t;
+  seen[slot].wake_ups = wake_ups;
+  return same;
+}
+int restore_touched(struct frozen_memory *f, const struct touch *t) {
+  const struct mapping *region = f->frozen ? find_region(f, t->address) : 0;
+  if (region) {
+    restore_page(f, region, t->address);
+    wake_if_expensive(f);
+    return 1;
+  }
+  if (f->wake_ups && !seen_before(t, f->wake_ups)) return 1;
+  wake(f); // the program's handler may not expect to be interrupted by another fault
+  return 0;
 }

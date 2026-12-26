@@ -2,7 +2,13 @@
 #pragma once
 #include <stdint.h>
 
+#ifndef PAGE // tests set it
+#ifdef __APPLE__
+#define PAGE 16384UL
+#else
 #define PAGE 4096UL
+#endif
+#endif
 #define PAGE_DOWN(x) ((uint64_t)(x) & ~(PAGE - 1))
 #define PAGE_UP(x) PAGE_DOWN((uint64_t)(x) + PAGE - 1)
 

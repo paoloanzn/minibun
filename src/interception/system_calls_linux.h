@@ -1,6 +1,7 @@
 // How to talk to Linux without libc: system calls, and signals as the kernel sends them.
 #pragma once
 #include "../target_program/memory_map.h"
+#include "system_calls.h" // IWYU pragma: export
 
 #include <stdint.h>
 
@@ -68,7 +69,6 @@ void pass_on(struct signal_action action, int number, struct signal_info *info, 
 /** Removes the signals that must never be blocked while frozen. */
 uint64_t without_ours(uint64_t mask);
 
-enum { MAX_POINTERS = 3 };
 /** Finds what a system call accesses. Returns 0 if that isn't known. */
 int find_accesses(long call, const uint64_t *arguments, struct range *found);
 /** Goes back to where the program made a system call, if it is about to run without being caught. */
@@ -76,3 +76,10 @@ void undo_resume(struct signal_context *context);
 
 enum { FROM_QUEUE = -1, FROM_DISPATCH = 2 }; // signal_info.code
 enum { RED_ZONE = 128 };                     // what a function may use below its stack
+
+// From threads_linux.c
+/** How much thread-local memory the program itself has. */
+void set_thread_local_size(uint64_t size);
+
+/** What a thread does when a signal asks it to take part. Returns 0 if the signal wasn't about that. */
+int take_part(const struct signal_info *info, struct signal_context *context);

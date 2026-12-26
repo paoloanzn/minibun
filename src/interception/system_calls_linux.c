@@ -6,7 +6,6 @@
 #include "../freezing/page_restoring.h"
 #include "../startup/entry_point.h"
 #include "../target_program/memory_map.h"
-#include "../target_program/threads.h"
 #include "system_calls.h"
 
 #include <signal.h>
@@ -24,88 +23,77 @@ extern HIDDEN void minibun_resume(void), minibun_signal_return(void);
 
 // ---------------------------------------------------------------- which memory system calls access
 
-/** Argument number `argument` points to `size` bytes, times argument number `count` if that isn't NONE. TEXT is a
- *  size too: that of a string, which is at most that long. */
-struct access {
+static const struct {
   uint16_t call;
-  uint8_t argument, count;
-  uint16_t size;
+  struct access access;
+} accesses[] = {
+    {SYS_futex, {0, NONE, 4}},
+    {SYS_futex, {3, NONE, TIME}},
+    {SYS_futex, {4, NONE, 4}},
+    {SYS_epoll_wait, {1, 2, 12}},
+    {SYS_epoll_pwait, {1, 2, 12}},
+    {SYS_epoll_pwait, {4, NONE, 8}},
+    {SYS_epoll_pwait2, {1, 2, 12}},
+    {SYS_epoll_pwait2, {3, NONE, TIME}},
+    {SYS_epoll_pwait2, {4, NONE, 8}},
+    {SYS_epoll_ctl, {3, NONE, 12}},
+    {SYS_poll, {0, 1, 8}},
+    {SYS_read, {1, 2, 1}},
+    {SYS_write, {1, 2, 1}},
+    {SYS_sendto, {1, 2, 1}},
+    {SYS_sendto, {4, NONE, ADDRESS}},
+    {SYS_recvfrom, {1, 2, 1}},
+    {SYS_recvfrom, {4, NONE, ADDRESS}},
+    {SYS_recvfrom, {5, NONE, 4}},
+    {SYS_nanosleep, {0, NONE, TIME}},
+    {SYS_nanosleep, {1, NONE, TIME}},
+    {SYS_clock_nanosleep, {2, NONE, TIME}},
+    {SYS_clock_nanosleep, {3, NONE, TIME}},
+    {SYS_clock_gettime, {1, NONE, TIME}},
+    {SYS_timerfd_settime, {2, NONE, 32}},
+    {SYS_timerfd_settime, {3, NONE, 32}},
+    {SYS_fcntl, {2, NONE, 32}},
+    {SYS_close, {0, NONE, 0}},
+    {SYS_getpid, {0, NONE, 0}},
+    {SYS_gettid, {0, NONE, 0}},
+    {SYS_sched_yield, {0, NONE, 0}},
+    {SYS_exit_group, {0, NONE, 0}},
+    {SYS_exit, {0, NONE, 0}}, // the kernel also clears the thread's id, which is in its control block
+    {SYS_openat, {1, NONE, TEXT}},
+    {SYS_fstat, {1, NONE, STATUS}},
+    {SYS_stat, {0, NONE, TEXT}},
+    {SYS_stat, {1, NONE, STATUS}},
+    {SYS_lstat, {0, NONE, TEXT}},
+    {SYS_lstat, {1, NONE, STATUS}},
+    {SYS_newfstatat, {1, NONE, TEXT}},
+    {SYS_newfstatat, {2, NONE, STATUS}},
+    {SYS_statx, {1, NONE, TEXT}},
+    {SYS_statx, {4, NONE, 256}},
+    {SYS_access, {0, NONE, TEXT}},
+    {SYS_faccessat, {1, NONE, TEXT}},
+    {SYS_faccessat2, {1, NONE, TEXT}},
+    {SYS_readlink, {0, NONE, TEXT}},
+    {SYS_readlink, {1, 2, 1}},
+    {SYS_readlinkat, {1, NONE, TEXT}},
+    {SYS_readlinkat, {2, 3, 1}},
+    {SYS_getdents64, {1, 2, 1}},
+    {SYS_getrusage, {1, NONE, STATUS}},
+    {SYS_pread64, {1, 2, 1}},
+    {SYS_lseek, {0, NONE, 0}},
+    {SYS_tgkill, {0, NONE, 0}},
+    {SYS_rt_sigprocmask, {1, NONE, 8}},
+    {SYS_rt_sigprocmask, {2, NONE, 8}},
+    {SYS_rt_sigsuspend, {0, NONE, 8}},
+    {SYS_rt_sigreturn, {0, NONE, 0}},
 };
-enum { NONE = 255, TIME = 16, ADDRESS = 128, STATUS = 144, TEXT = 0xffff };
-static const struct access accesses[] = {
-    {SYS_futex, 0, NONE, 4},
-    {SYS_futex, 3, NONE, TIME},
-    {SYS_futex, 4, NONE, 4},
-    {SYS_epoll_wait, 1, 2, 12},
-    {SYS_epoll_pwait, 1, 2, 12},
-    {SYS_epoll_pwait, 4, NONE, 8},
-    {SYS_epoll_pwait2, 1, 2, 12},
-    {SYS_epoll_pwait2, 3, NONE, TIME},
-    {SYS_epoll_pwait2, 4, NONE, 8},
-    {SYS_epoll_ctl, 3, NONE, 12},
-    {SYS_poll, 0, 1, 8},
-    {SYS_read, 1, 2, 1},
-    {SYS_write, 1, 2, 1},
-    {SYS_sendto, 1, 2, 1},
-    {SYS_sendto, 4, NONE, ADDRESS},
-    {SYS_recvfrom, 1, 2, 1},
-    {SYS_recvfrom, 4, NONE, ADDRESS},
-    {SYS_recvfrom, 5, NONE, 4},
-    {SYS_nanosleep, 0, NONE, TIME},
-    {SYS_nanosleep, 1, NONE, TIME},
-    {SYS_clock_nanosleep, 2, NONE, TIME},
-    {SYS_clock_nanosleep, 3, NONE, TIME},
-    {SYS_clock_gettime, 1, NONE, TIME},
-    {SYS_timerfd_settime, 2, NONE, 32},
-    {SYS_timerfd_settime, 3, NONE, 32},
-    {SYS_fcntl, 2, NONE, 32},
-    {SYS_close, 0, NONE, 0},
-    {SYS_getpid, 0, NONE, 0},
-    {SYS_gettid, 0, NONE, 0},
-    {SYS_sched_yield, 0, NONE, 0},
-    {SYS_exit_group, 0, NONE, 0},
-    {SYS_exit, 0, NONE, 0}, // the kernel also clears the thread's id, which is in its control block
-    {SYS_openat, 1, NONE, TEXT},
-    {SYS_fstat, 1, NONE, STATUS},
-    {SYS_stat, 0, NONE, TEXT},
-    {SYS_stat, 1, NONE, STATUS},
-    {SYS_lstat, 0, NONE, TEXT},
-    {SYS_lstat, 1, NONE, STATUS},
-    {SYS_newfstatat, 1, NONE, TEXT},
-    {SYS_newfstatat, 2, NONE, STATUS},
-    {SYS_statx, 1, NONE, TEXT},
-    {SYS_statx, 4, NONE, 256},
-    {SYS_access, 0, NONE, TEXT},
-    {SYS_faccessat, 1, NONE, TEXT},
-    {SYS_faccessat2, 1, NONE, TEXT},
-    {SYS_readlink, 0, NONE, TEXT},
-    {SYS_readlink, 1, 2, 1},
-    {SYS_readlinkat, 1, NONE, TEXT},
-    {SYS_readlinkat, 2, 3, 1},
-    {SYS_getdents64, 1, 2, 1},
-    {SYS_getrusage, 1, NONE, STATUS},
-    {SYS_pread64, 1, 2, 1},
-    {SYS_lseek, 0, NONE, 0},
-    {SYS_tgkill, 0, NONE, 0},
-    {SYS_rt_sigprocmask, 1, NONE, 8},
-    {SYS_rt_sigprocmask, 2, NONE, 8},
-    {SYS_rt_sigsuspend, 0, NONE, 8},
-    {SYS_rt_sigreturn, 0, NONE, 0},
-};
-static const uint64_t address_end = 1UL << 47;
-enum { ACCESS_COUNT = sizeof accesses / sizeof *accesses };
 
 int find_accesses(long call, const uint64_t *arguments, struct range *found) {
   int count = 0;
   int known = 0;
-  for (uint32_t i = 0; i < ACCESS_COUNT; i++) {
-    const struct access *a = &accesses[i];
-    if (a->call != call) continue;
+  for (uint32_t i = 0; i < sizeof accesses / sizeof *accesses; i++) {
+    if (accesses[i].call != call) continue;
     known = 1;
-    uint64_t start = arguments[a->argument];
-    uint64_t size = a->count == NONE ? a->size : (uint64_t)a->size * (uint32_t)arguments[a->count];
-    // Unused arguments can be anything. The kernel refuses addresses that programs can't have.
-    if (start && size && start < address_end - size) found[count++] = (struct range){start, start + size};
+    found[count++] = accessed_range(&accesses[i].access, arguments);
   }
   while (count < MAX_POINTERS) found[count++] = (struct range){0, 0};
   return known;
@@ -149,12 +137,6 @@ void undo_resume(struct signal_context *context) {
   if (context->rip != (uint64_t)minibun_resume) return;
   context->rip = *(const uint64_t *)context->rsp - SYSCALL_SIZE;
   context->rsp += RED_ZONE + sizeof(uint64_t);
-}
-/** Makes a range accessible until the program wakes up. */
-static void keep_range(struct frozen_memory *f, struct range range) {
-  if (range.end - range.start == TEXT) range.end = range.start + text_size(f, range.start);
-  restore_range(f, range.start, range.end - range.start);
-  if (range.start != range.end && !keep_accessible(range)) wake(f);
 }
 /** What programs tell the kernel about their memory while idle: that it may go, or that it needn't be in core dumps. */
 static int is_known_advice(long call, const uint64_t *arguments) {
@@ -230,7 +212,7 @@ static void on_caught_call(struct frozen_memory *f, long call, struct signal_con
     wake(f);
   }
   wake_if_expensive(f);
-  for (uint32_t i = 0; i < MAX_POINTERS && f->frozen; i++) keep_range(f, used[i]);
+  for (uint32_t i = 0; i < MAX_POINTERS && f->frozen; i++) keep_accessible(f, used[i]);
   resume(f, call, arguments, context);
   release_lock(&f->lock);
 }

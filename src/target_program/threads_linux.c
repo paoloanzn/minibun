@@ -41,26 +41,8 @@ void set_thread_local_size(uint64_t size) { thread_local_size = size; }
 
 // ---------------------------------------------------------------- waiting
 
-void take_lock(struct lock *lock) {
-  int expected = 0;
-  if (__atomic_compare_exchange_n(&lock->taken, &expected, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
-  while (__atomic_exchange_n(&lock->taken, 2, __ATOMIC_ACQUIRE))
-    CALL4(SYS_futex, &lock->taken, FUTEX_WAIT_PRIVATE, 2, 0);
-}
-void release_lock(struct lock *lock) {
-  if (__atomic_exchange_n(&lock->taken, 0, __ATOMIC_RELEASE) == 2)
-    CALL3(SYS_futex, &lock->taken, FUTEX_WAKE_PRIVATE, 1);
-}
-void take_lock_urgently(struct lock *lock) {
-  __atomic_fetch_add(&lock->waiting, 1, __ATOMIC_SEQ_CST);
-  take_lock(lock);
-  __atomic_fetch_sub(&lock->waiting, 1, __ATOMIC_SEQ_CST);
-}
-void take_lock_patiently(struct lock *lock) {
-  const uint64_t pause = 20 * US;
-  while (__atomic_load_n(&lock->waiting, __ATOMIC_RELAXED)) sleep_ns(pause);
-  take_lock(lock);
-}
+void wait_while(const int *value, int expected) { CALL4(SYS_futex, value, FUTEX_WAIT_PRIVATE, expected, 0); }
+void wake_waiter(const int *value) { CALL3(SYS_futex, value, FUTEX_WAKE_PRIVATE, 1); }
 
 static uint64_t clock_ns(int clock) {
   struct timespec t = {0, 0};

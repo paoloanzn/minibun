@@ -26,7 +26,7 @@ struct memory_map {
   uint32_t mapping_count, pin_count;
   int page_file;
 };
-/** Returns 0 if it fails. */
+/** With our own memory pinned. Returns 0 if it fails. */
 struct memory_map *open_memory_map(void);
 void close_memory_map(struct memory_map *map);
 /** Lists the private mappings. Returns 0 if there is anything we can't deal with. */
@@ -35,8 +35,6 @@ const struct mapping *mapping_at(const struct memory_map *map, uint64_t address)
 /** Fills map->pages. Returns 0 if it fails. */
 int read_pages(struct memory_map *map, uint64_t start, uint64_t count);
 void pin(struct memory_map *map, uint64_t start, uint64_t end);
-/** Pins code that could not be made executable again. */
-void pin_locked_code(struct memory_map *map);
 /** Resident pages: all, and those from files. */
 void resident_pages(uint64_t *all, uint64_t *file);
 
@@ -48,7 +46,7 @@ void release(void *memory, uint64_t size);
 /** These two end the program if they fail, because it would go on with wrong data. */
 void protect(uint64_t start, uint64_t size, uint32_t protection);
 void fill_page(uint64_t address, const uint8_t *page);
-/** Gives back a range. It reads as zero from now on, or as what is in the file. */
+/** Gives back an inaccessible range. It reads as zero from now on, or as what is in the file. */
 void discard(uint64_t start, uint64_t size);
 /** Copy memory that the program gave us the address of. That may be wrong, so don't access it directly. */
 int copy_in(void *to, uint64_t from, uint64_t size);

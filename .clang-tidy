@@ -21,8 +21,9 @@ Checks: >
 WarningsAsErrors: '*'
 HeaderFilterRegex: '.*'
 CheckOptions:
-  # These define what <cstdlib>, <csignal> and <chrono> promise
-  misc-include-cleaner.IgnoreHeaders: stdlib\.h;signal\.h;bits/.*;sys/wait\.h
+  # These define what <cstdlib>, <csignal> and <chrono> promise. Apple's, and those of its C++ library, are spread over
+  # many private ones.
+  misc-include-cleaner.IgnoreHeaders: stdlib\.h;signal\.h;bits/.*;sys/wait\.h;MacOSX[0-9.]*\.sdk/.*;c\+\+/v1/__.*
   readability-function-cognitive-complexity.Threshold: 10
   readability-function-size.StatementThreshold: 40
   readability-function-size.LineThreshold: 50

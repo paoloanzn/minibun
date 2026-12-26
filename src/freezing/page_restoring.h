@@ -23,6 +23,17 @@ struct archive {
   uint64_t area_size; // of all of the above, starting at `entries`. 0 if there is none.
 };
 
+struct lock {
+  int taken;
+  uint32_t waiting; // program threads that want it
+};
+void take_lock(struct lock *lock);
+/** For program threads: tells a freeze in progress that someone is waiting. */
+void take_lock_urgently(struct lock *lock);
+/** Lets the program's threads go first. */
+void take_lock_patiently(struct lock *lock);
+void release_lock(struct lock *lock);
+
 struct frozen_memory {
   struct lock lock;  // for everything here, and for all evicted pages
   uint8_t frozen;    // system calls and accesses to evicted pages are caught
@@ -44,6 +55,8 @@ int prepare_frozen_memory(uint64_t seed);
 
 /** Returns 0 if that address isn't evicted. */
 struct mapping *find_region(struct frozen_memory *f, uint64_t address);
+/** Whether any of that is evicted. */
+int is_frozen_range(struct frozen_memory *f, uint64_t start, uint64_t size);
 /** The first one that isn't below `page`. */
 struct entry *first_entry(const struct archive *a, uint64_t page);
 void restore_page(struct frozen_memory *f, const struct mapping *region, uint64_t address);
@@ -58,3 +71,10 @@ void wake(struct frozen_memory *f);
 void thaw(struct frozen_memory *f);
 /** Putting back page by page is only worth it for a few of them. */
 void wake_if_expensive(struct frozen_memory *f);
+/** A thread accessed memory that it can't. */
+struct touch {
+  uint64_t address, instruction;
+  uint32_t thread;
+};
+/** Puts back what was touched. Returns 0 if this wasn't about evicted memory, but a mistake of the program. */
+int restore_touched(struct frozen_memory *f, const struct touch *t);

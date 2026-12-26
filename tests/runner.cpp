@@ -1,5 +1,5 @@
 // Runs one test. CMakeLists.txt lists them all.
-//   runner compressor                             packs and unpacks all kinds of pages
+//   runner compressor                             packs and unpacks all kinds of pages, of the size it is built for
 //   runner patcher <minibun> <bun>               what it accepts and refuses, and how the result can be turned off
 //   runner program <minibun> <bun> <program.js>  a program must behave the same when patched
 //   runner memory <minibun> <bun>                an idle server must use 10 times less memory, and still answer
@@ -30,6 +30,10 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/resource.h>
+#endif
 
 extern "C" {
 // From src/compression/page_codec.h
@@ -89,7 +93,7 @@ public:
       const char *value = std::getenv(name.c_str()); // NOLINT(concurrency-mt-unsafe): there is one thread
       if (value != nullptr) environment.push_back(name + "=" + value);
     }
-    posix_spawn_file_actions_t files;
+    posix_spawn_file_actions_t files{};
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_addopen(&files, 1, (output_.string() + ".out").c_str(), kCreate, kMode);
@@ -124,6 +128,13 @@ public:
   }
   [[nodiscard]] std::string standard_output() const { return read_file(output_.string() + ".out"); }
   [[nodiscard]] std::string standard_error() const { return read_file(output_.string() + ".err"); }
+#ifdef __APPLE__
+  [[nodiscard]] double resident_megabytes() const { return static_cast<double>(usage().ri_resident_size) / kMegabyte; }
+  /** What Activity Monitor shows: without what can be read from a file again. */
+  [[nodiscard]] double footprint_megabytes() const {
+    return static_cast<double>(usage().ri_phys_footprint) / kMegabyte;
+  }
+#else
   /** What /proc/<id>/status calls VmRSS is only an estimate. This counts. */
   [[nodiscard]] double resident_megabytes() const {
     std::istringstream words(read_file("/proc/" + std::to_string(id_) + "/smaps_rollup"));
@@ -134,8 +145,18 @@ public:
     check(static_cast<bool>(words >> kilobytes), "it isn't running any more");
     return kilobytes / 1024;
   }
+#endif
 
 private:
+#ifdef __APPLE__
+  static constexpr double kMegabyte = 1024 * 1024;
+  [[nodiscard]] rusage_info_v4 usage() const {
+    rusage_info_v4 info{};
+    check(proc_pid_rusage(id_, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&info)) == 0,
+          "it isn't running any more");
+    return info;
+  }
+#endif
   static constexpr int kCreate = O_WRONLY | O_CREAT | O_TRUNC;
   static constexpr mode_t kMode = 0600;
   static std::vector<char *> pointers(std::vector<std::string> &strings) {
@@ -175,7 +196,7 @@ void patch(const Tools &tools, const fs::path &program, const fs::path &patched)
 
 // ---------------------------------------------------------------- the compressor
 
-constexpr std::size_t kPage = 4096;
+constexpr std::size_t kPage = PAGE;
 constexpr std::size_t kPackerSize = 5 * kPage;
 constexpr std::size_t kMargin = 8;         // both directions may go this far past the end
 constexpr unsigned char kUntouched = 0xa5; // what is there
@@ -224,7 +245,7 @@ Page random_page(std::mt19937 &random) {
   Page page(kPage);
   const std::size_t kinds = 1 + below(random, 6);
   for (std::size_t at = 0; at < kPage;) {
-    const std::size_t longest = std::size_t{1} << (1 + below(random, 12));
+    const std::size_t longest = std::size_t{1} << (1 + below(random, 14));
     const std::size_t end = std::min(kPage, at + 1 + below(random, longest));
     fill(page, at, end, below(random, kinds), random);
     at = end;
@@ -297,7 +318,7 @@ void test_program(const Tools &tools, const fs::path &source) {
 
 /** Sends an HTTP request and returns all of the answer. */
 std::string request(std::uint16_t port) {
-  const int connection = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  const int connection = socket(AF_INET, SOCK_STREAM, 0);
   sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_port = htons(port);
@@ -331,6 +352,10 @@ void test_memory(const Tools &tools) {
     std::this_thread::sleep_for(100ms);
   }
   std::cout << "idle: " << before << " MB, patched: " << after << " MB, " << before / after << " times less\n";
+#ifdef __APPLE__
+  std::cout << "footprint: " << stock.footprint_megabytes() << " MB, patched: " << patched.footprint_megabytes()
+            << " MB\n";
+#endif
   for (int i = 0; i < 100; i++) {
     const std::string answer = request(static_cast<std::uint16_t>(std::stoi(patched.standard_output())));
     check(answer.ends_with("hello"), "wrong answer: " + answer);

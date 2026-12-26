@@ -116,14 +116,17 @@ static int next_mapping(struct reader *r, struct mapping *m, struct line *line) 
   return 1;
 }
 
-const struct mapping *mapping_at(const struct memory_map *map, uint64_t address) {
-  for (uint32_t i = 0; i < map->mapping_count; i++) {
-    if (address >= map->mappings[i].start && address < map->mappings[i].end) return &map->mappings[i];
-  }
-  return 0;
+/** Programs can ask the kernel to never let memory become executable again (PR_SET_MDWE). Then code can't be made
+ *  inaccessible for a while, and stays as it is. */
+static int is_code_locked(void) {
+  const long get_policy = 66; // PR_GET_MDWE. Older kernels don't know it, and return an error.
+  const long refuse_gain = 1; // PR_MDWE_REFUSE_EXEC_GAIN
+  long policy = CALL5(SYS_prctl, get_policy, 0, 0, 0, 0);
+  return !is_error(policy) && (policy & refuse_gain);
 }
 /** Whether the program may have something here that can be evicted. */
-static int is_private_memory(const struct mapping *m, const struct line *line) {
+static int is_private_memory(const struct mapping *m, const struct line *line, int code_locked) {
+  if (code_locked && (m->protection & PROT_EXEC)) return 0;
   return !line->shared && line->kind != 'v' /* [vdso] and so on */ && (m->protection & PROT_READ);
 }
 int read_mappings(struct memory_map *map) {
@@ -132,6 +135,7 @@ int read_mappings(struct memory_map *map) {
   struct line line = {0};
   uint64_t guard_end = 0;
   int fine = 1;
+  int code_locked = is_code_locked();
   map->mapping_count = 0;
   open_reader(&r, "/proc/self/maps");
   while (fine && next_mapping(&r, &m, &line)) {
@@ -139,34 +143,21 @@ int read_mappings(struct memory_map *map) {
     if (!m.protection) guard_end = m.end;
     // The kernel accesses the buffers of [io_uring] at any time.
     fine = !(line.kind == 'i' && line.shared) && map->mapping_count < MAX_MAPPINGS;
-    if (fine && is_private_memory(&m, &line)) map->mappings[map->mapping_count++] = m;
+    if (fine && is_private_memory(&m, &line, code_locked)) map->mappings[map->mapping_count++] = m;
   }
   close_reader(&r);
   return fine;
-}
-
-void pin(struct memory_map *map, uint64_t start, uint64_t end) {
-  if (start >= end || map->pin_count == MAX_PINS) return;
-  map->pins[map->pin_count++] = (struct range){PAGE_DOWN(start), PAGE_UP(end)};
-}
-/** Programs can ask the kernel to never let memory become executable again (PR_SET_MDWE). Then code can't be made
- *  inaccessible for a while, and stays as it is. */
-void pin_locked_code(struct memory_map *map) {
-  const long get_policy = 66; // PR_GET_MDWE. Older kernels don't know it, and return an error.
-  const long refuse_gain = 1; // PR_MDWE_REFUSE_EXEC_GAIN
-  long policy = CALL5(SYS_prctl, get_policy, 0, 0, 0, 0);
-  if (is_error(policy) || !(policy & refuse_gain)) return;
-  for (uint32_t i = 0; i < map->mapping_count; i++) {
-    const struct mapping *m = &map->mappings[i];
-    if (m->protection & PROT_EXEC) pin(map, m->start, m->end);
-  }
 }
 
 struct memory_map *open_memory_map(void) {
   struct memory_map *map = allocate(sizeof *map);
   if (!map) return 0;
   map->page_file = (int)CALL2(SYS_open, "/proc/self/pagemap", O_CLOEXEC);
-  if (map->page_file >= 0) return map;
+  if (map->page_file >= 0) {
+    pin(map, (uint64_t)minibun_data, (uint64_t)minibun_image_end);
+    pin(map, (uint64_t)map, (uint64_t)(map + 1));
+    return map;
+  }
   release(map, sizeof *map);
   return 0;
 }

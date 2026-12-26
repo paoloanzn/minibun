@@ -1,0 +1,158 @@
+#include "../compression/page_codec.h"
+#include "../interception/system_calls_macos.h"
+#include "../interception/touched_pages.h"
+#include "../startup/entry_point.h"
+#include "memory_map.h"
+#include "threads.h"
+
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <time.h>
+
+// ---------------------------------------------------------------- waiting
+
+extern int ulock_wait(uint32_t operation, const void *address, uint64_t expected,
+                      uint32_t timeout_us) __asm("___ulock_wait");
+extern int ulock_wake(uint32_t operation, const void *address, uint64_t unused) __asm("___ulock_wake");
+enum { COMPARE_AND_WAIT = 1 };
+
+void wait_while(const int *value, int expected) { ulock_wait(COMPARE_AND_WAIT, value, (uint32_t)expected, 0); }
+void wake_waiter(const int *value) { ulock_wake(COMPARE_AND_WAIT, value, 0); }
+uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+uint64_t cpu_ns(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID); }
+void sleep_ns(uint64_t duration) {
+  const struct timespec pause = {0, (long)duration};
+  nanosleep(&pause, 0);
+}
+
+// ---------------------------------------------------------------- looking at them
+
+/** What the threads' system calls access while they sleep. */
+enum { MAX_USED = 512 };
+struct survey {
+  uint32_t used_count;
+  struct range used[MAX_USED];
+};
+static struct survey survey;
+
+/** The mapping that contains an address. Returns 0 if there is none. */
+static int find_mapping(uint64_t address, struct range *found, struct vm_region_submap_info_64 *info) {
+  mach_vm_address_t start = address;
+  mach_vm_size_t size = 0;
+  natural_t depth = 0;
+  mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+  if (mach_vm_region_recurse(mach_task_self(), &start, &size, &depth, (vm_region_recurse_info_t)info, &count)) return 0;
+  *found = (struct range){start, start + size};
+  return start <= address;
+}
+static int is_in_program(uint64_t address) {
+  if (address >= (uint64_t)program_header() && address < (uint64_t)minibun_image) return 1;
+  struct range mapping;
+  struct vm_region_submap_info_64 info;
+  return find_mapping(address, &mapping, &info) && info.user_tag == VM_MEMORY_JAVASCRIPT_JIT_EXECUTABLE_ALLOCATOR;
+}
+/** Gives back what earlier, deeper calls left on the stack of a stopped thread. That splits its mapping, so there can
+ *  be more of them below. */
+static void discard_dead_stack(struct memory_map *map, uint64_t stack_pointer) {
+  struct range part;
+  struct vm_region_submap_info_64 info;
+  uint64_t end = PAGE_DOWN(stack_pointer - 1024);
+  while (find_mapping(end - 1, &part, &info) && info.user_tag == VM_MEMORY_STACK &&
+         info.protection == (VM_PROT_READ | VM_PROT_WRITE)) {
+    uint64_t start = max(part.start, end - min(end, PAGE_WINDOW * PAGE));
+    uint64_t count = (end - start) / PAGE;
+    uint64_t first = 0;
+    if (!read_pages(map, start, count)) return;
+    while (first < count && !map->pages[first]) first++;
+    if (first < count) discard(start + first * PAGE, end - start - first * PAGE);
+    end = start;
+  }
+}
+/** Whether a stopped thread can go on while memory is evicted. In the program itself, it can: accesses to memory are
+ *  caught, and so are calls of system functions. But inside of such a function, it may be about to make a system call.
+ */
+static int check_thread(struct memory_map *map, thread_t thread) {
+  arm_thread_state64_t state;
+  mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+  if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, &count)) return 0;
+  uint64_t instruction = (uint64_t)arm_thread_state64_get_pc(state);
+  // New ones, and those of the system that wait for work, haven't run anything yet.
+  if (!arm_thread_state64_get_fp(state) && !arm_thread_state64_get_lr(state)) return 1;
+  struct range used[MAX_POINTERS];
+  if (!is_after_system_call(instruction)) return is_in_program(instruction);
+  if (!find_accesses((int)state.__x[16], state.__x, used)) return 0;
+  for (uint32_t i = 0; i < MAX_POINTERS; i++) {
+    if (used[i].start == used[i].end) continue;
+    if (survey.used_count == MAX_USED) return 0;
+    survey.used[survey.used_count++] = used[i];
+  }
+  discard_dead_stack(map, (uint64_t)arm_thread_state64_get_sp(state));
+  return 1;
+}
+struct thread_list {
+  thread_act_array_t threads;
+  mach_msg_type_number_t count;
+};
+/** Without references to those that aren't the program's: they count, but are 0. */
+static int list_threads(struct thread_list *list) {
+  thread_t self = pthread_mach_thread_np(pthread_self());
+  if (task_threads(mach_task_self(), &list->threads, &list->count)) return 0;
+  for (uint32_t i = 0; i < list->count; i++) {
+    if (list->threads[i] != self && !is_our_thread(list->threads[i])) continue;
+    mach_port_deallocate(mach_task_self(), list->threads[i]);
+    list->threads[i] = MACH_PORT_NULL;
+  }
+  return 1;
+}
+static void release_list(const struct thread_list *list) {
+  for (uint32_t i = 0; i < list->count; i++) {
+    if (list->threads[i]) mach_port_deallocate(mach_task_self(), list->threads[i]);
+  }
+  mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)list->threads, list->count * sizeof *list->threads);
+}
+/** Returns how many of the list are done, which is less than all if one has ended meanwhile. */
+static uint32_t suspend_threads(const struct thread_list *list) {
+  uint32_t done = 0;
+  while (done < list->count && (!list->threads[done] || !thread_suspend(list->threads[done]))) done++;
+  return done;
+}
+static int check_threads(struct memory_map *map, const struct thread_list *list) {
+  struct thread_list again;
+  // One of the last to stop may have started another one.
+  if (!list_threads(&again)) return 0;
+  int fine = again.count == list->count && !is_in_unknown_call();
+  release_list(&again);
+  for (uint32_t i = 0; i < list->count && fine; i++) {
+    if (list->threads[i]) fine = check_thread(map, list->threads[i]);
+  }
+  return fine;
+}
+/** Stops all threads at once, and looks at each. Until they go on, only the kernel may be called: any function of the
+ *  system might wait for a lock that one of them has. */
+static int survey_threads(struct memory_map *map) {
+  struct thread_list list;
+  if (!list_threads(&list)) return 0;
+  survey.used_count = 0;
+  uint32_t stopped = suspend_threads(&list);
+  int fine = stopped == list.count && check_threads(map, &list);
+  for (uint32_t i = 0; i < stopped; i++) {
+    if (list.threads[i]) thread_resume(list.threads[i]);
+  }
+  release_list(&list);
+  return fine;
+}
+
+int stop_threads(struct memory_map *map, uint32_t freeze_number) {
+  (void)freeze_number;
+  return survey_threads(map);
+}
+int pin_threads(struct memory_map *map, uint32_t freeze_number, int again) {
+  (void)freeze_number;
+  if (again && !survey_threads(map)) return 0;
+  for (uint32_t i = 0; i < survey.used_count; i++) pin(map, survey.used[i].start, survey.used[i].end);
+  pin_signal_stacks(map);
+  return map->pin_count < MAX_PINS;
+}
+void release_threads(void) {} // system functions look whether anything is frozen
