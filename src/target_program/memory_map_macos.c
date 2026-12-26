@@ -200,7 +200,7 @@ int read_mappings(struct memory_map *map) {
   mach_vm_size_t size = 0;
   int system_idle = is_system_idle();
   map->mapping_count = clean_count = 0;
-  int n_regions = 0;
+  uint64_t n_regions = 0;
   uint64_t t0 = now_ns(), t1 = 0;
   LOG("@i", system_idle ? "idle" : "not", is_program_known(), has_idle_workers(), variables.count,
       images ? images->infoArrayCount : 0, first_images);
@@ -210,6 +210,7 @@ int read_mappings(struct memory_map *map) {
     if (!add_region_of_kind(map, (struct range){at, at + size}, &info, system_idle)) return 0;
     t1 += now_ns() - t2;
   }
+  (void)n_regions; (void)t0; (void)t1;
   LOG("@m", "map", 0, 0, n_regions, (now_ns() - t0) / 1000, t1 / 1000);
   return 1;
 }
