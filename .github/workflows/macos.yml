@@ -1,11 +1,11 @@
-name: macOS
+name: macOS floor
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [feat/mac-floor]
 permissions:
   contents: read
 jobs:
-  test:
+  floor:
     strategy:
       fail-fast: false
       matrix:
@@ -16,24 +16,42 @@ jobs:
           - {os: macos-15, bun: 1.5.0}
           - {os: macos-26, bun: 1.5.0}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ matrix.bun }}
       - name: Build
-        run: cmake -S . -B build -G Ninja && cmake --build build
-      - name: Test
-        run: ctest --test-dir build -j 3 --timeout 60 --output-on-failure
-  lint:
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Lint
+        run: cmake -S . -B build -G Ninja -DBUNS= && cmake --build build --target minibun
+      - name: Floor
         run: |
-          tools="$(brew --prefix llvm@18)/bin"
-          cmake -S . -B build -G Ninja -DBUNS= -DCMAKE_C_COMPILER="$tools/clang" -DCMAKE_CXX_COMPILER="$tools/clang++" \
-            -DCLANG_TIDY="$tools/clang-tidy" -DCLANG_FORMAT="$tools/clang-format" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          cmake --build build --target lint -- -k 0
+          cd build
+          cat > use.c <<'E'
+          #include <libproc.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <sys/resource.h>
+          int main(int n, char **v) {
+            for (int i = 1; i + 1 < n; i += 2) {
+              struct rusage_info_v4 u = {0};
+              int e = proc_pid_rusage(atoi(v[i + 1]), RUSAGE_INFO_V4, (rusage_info_t *)&u);
+              printf("@@ %-24s rss %6.2f MB  footprint %6.2f MB  %s\n", v[i], u.ri_resident_size / 1048576.0, u.ri_phys_footprint / 1048576.0, e ? "gone" : "");
+            }
+          }
+          E
+          cc -O2 use.c -o use
+          echo '#include <unistd.h>
+          int main(void) { for (;;) pause(); }' > idle.c
+          cc -O2 idle.c -o bare
+          echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port)' > a.js
+          bun build --compile a.js --outfile stock >/dev/null; ./minibun stock patched
+          otool -L stock | tail -n +2 | awk '{print $1}' | tee libs
+          flags=(); while read -r l; do case "$l" in *.framework/*) f=${l##*/}; flags+=(-framework "$f");; *libSystem*) ;; *) f=${l##*/lib}; flags+=("-l${f%.dylib}");; esac; done < libs
+          echo "${flags[@]}"
+          cc -O2 idle.c -o same "${flags[@]}" || true
+          otool -L same | tail -n +2 | wc -l
+          ./bare & a=$!; ./same & b=$!; ./stock > o1 & c=$!; ./patched > o2 & d=$!
+          sleep 10; ./use "C program" $a "C, same libraries" $b "Bun" $c "Bun, patched" $d; sleep 2; ./use "C program" $a "C, same libraries" $b "Bun" $c "Bun, patched" $d
+          for p in $b $d; do echo "== $p"; vmmap -summary $p | sed -n '/^REGION TYPE/,/^TOTAL/p' | awk '$3 != "0K"' | cut -c1-80; done
+          kill $a $b $c $d
