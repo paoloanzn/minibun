@@ -1,18 +1,15 @@
 // Adds the runtime to a compiled Bun executable: appends it as one more loadable segment, which it makes the entry
 // point. Nothing else in the file changes.
+#include "elf.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <elf.h>
-#include <exception>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
 #include <iterator>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <string_view>
 #include <vector>
 
@@ -27,13 +24,11 @@ extern const unsigned char runtime_image_end[];
 
 namespace {
 
-using Bytes = std::vector<unsigned char>;
-
 constexpr std::string_view kMagic = "minibun1";
 // Up to version 1.2, Bun appends the program to its own executable: after it comes this, and the total file size.
 constexpr std::string_view kTrailer = "\n---- Bun! ----\n";
 constexpr std::uint64_t kPage = 4096;
-constexpr std::uint64_t kStateSize = 0x20000;     // STATE_SIZE in runtime.c
+constexpr std::uint64_t kDataSize = 0x20000;      // of its variables, which come first (see CMakeLists.txt)
 constexpr std::uint64_t kDistance = 16ULL << 20U; // from the program's own memory, which can grow a little
 constexpr std::size_t kHeaderOffset = 16;         // of the header in the runtime image: magic, address, entry point
 
@@ -115,9 +110,11 @@ void replace_note(std::vector<Elf64_Phdr> &segments, const Elf64_Phdr &added) {
   segments.insert(last.base(), added);
 }
 
-Bytes patch(std::span<const unsigned char> file) {
+} // namespace
+
+Bytes patch_elf(std::span<const unsigned char> file) {
   Layout layout = read_layout(file);
-  const std::uint64_t address = round_up(layout.memory_end + kDistance, kStateSize) + kStateSize;
+  const std::uint64_t address = round_up(layout.memory_end + kDistance, kDataSize) + kDataSize;
   Bytes image(runtime_image, runtime_image_end);
   write_at(image, kHeaderOffset + 8, address);
   write_at(image, kHeaderOffset + 16, layout.header.e_entry);
@@ -143,45 +140,4 @@ Bytes patch(std::span<const unsigned char> file) {
   layout.header.e_entry = address;
   write_at(result, 0, layout.header);
   return result;
-}
-
-Bytes read_file(const std::filesystem::path &path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) throw std::runtime_error("can't open it");
-  Bytes bytes(std::filesystem::file_size(path));
-  if (!in.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
-    throw std::runtime_error("can't read it");
-  return bytes;
-}
-/** Through a temporary file, so that a program being overwritten is never half written, and may be running. */
-void write_file(const std::filesystem::path &path, const Bytes &bytes, std::filesystem::perms permissions) {
-  std::filesystem::path temporary = path;
-  temporary += ".tmp";
-  std::ofstream out(temporary, std::ios::binary);
-  out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-  out.close();
-  if (!out) {
-    std::filesystem::remove(temporary);
-    throw std::runtime_error("can't write " + path.string());
-  }
-  std::filesystem::permissions(temporary, permissions);
-  std::filesystem::rename(temporary, path);
-}
-
-} // namespace
-
-int main(int argc, char **argv) {
-  const std::vector<std::string> arguments(argv + 1, argv + argc);
-  if (arguments.size() != 2) {
-    std::cerr << "usage: minibun <compiled Bun executable> <output>\n"
-                 "The result uses far less memory. Run it with MINIBUN=0 in the environment to turn that off.\n";
-    return 2;
-  }
-  try {
-    write_file(arguments[1], patch(read_file(arguments[0])), std::filesystem::status(arguments[0]).permissions());
-  } catch (const std::exception &error) {
-    std::cerr << "error: " << arguments[0] << ": " << error.what() << '\n';
-    return 1;
-  }
-  return 0;
 }

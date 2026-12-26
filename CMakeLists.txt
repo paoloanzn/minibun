@@ -16,37 +16,57 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(STRICT -Wall -Wextra -Werror -Wshadow -Wconversion -Wsign-conversion -Wundef -Wvla -Wformat=2
            -Wimplicit-fallthrough -Wnull-dereference -Wdouble-promotion)
 set(STRICT_C ${STRICT} -Wstrict-prototypes -Wmissing-prototypes -Wold-style-definition)
+include(CheckCCompilerFlag)
+check_c_compiler_flag(-Wmissing-variable-declarations HAS_VARIABLE_CHECK)
+if(HAS_VARIABLE_CHECK)
+  list(APPEND STRICT_C -Wmissing-variable-declarations) # each one is either static or in a header
+endif()
 set(STRICT_CXX ${STRICT} -Wpedantic -Wold-style-cast -Wnon-virtual-dtor -Woverloaded-virtual)
 
-# ---- The runtime: one position-independent block without libc, relocations or writable data.
+# ---- What runs inside the patched program: one block of position-independent code without libc or relocations. Its
+# variables are right below it. They start as zeros, and are not in the file.
+set(RUNTIME_SOURCES
+    src/startup/entry_point_linux.c
+    src/target_program/memory_map_linux.c
+    src/target_program/threads_linux.c
+    src/compression/page_codec.c
+    src/freezing/idle_detector.c
+    src/freezing/page_eviction.c
+    src/freezing/page_restoring.c
+    src/interception/system_calls_linux.c
+    src/interception/touched_pages_linux.c)
 set(LAYOUT ${CMAKE_CURRENT_BINARY_DIR}/runtime.ld)
 file(CONFIGURE OUTPUT ${LAYOUT} @ONLY CONTENT [[
 SECTIONS {
   . = 0;
-  .image : { *(.head) *(.text .text.*) *(.rodata .rodata.*) slim_image_end = .; }
-  .writable : { *(.data .data.* .bss .bss.* .got .got.plt) }
-  ASSERT(SIZEOF(.writable) == 0, "the runtime must not have writable globals")
+  .variables (NOLOAD) : { minibun_data = .; *(.bss .bss.* COMMON) }
+  ASSERT(SIZEOF(.variables) <= 0x20000, "kDataSize in src/patcher/elf.cpp is too small")
+  . = 0x20000;
+  .image : { *(.head) *(.text .text.*) *(.rodata .rodata.*) minibun_image_end = .; }
+  .initialized : { *(.data .data.* .got .got.plt) }
+  ASSERT(SIZEOF(.initialized) == 0, "variables must start as zeros, and contain no addresses")
   /DISCARD/ : { *(*) }
 }
 ]])
-set(FREESTANDING -O2 -ffreestanding -fPIE -mgeneral-regs-only -fno-stack-protector -fcf-protection=none
-                 -fno-asynchronous-unwind-tables)
+set(FREESTANDING -O2 -ffreestanding -fPIE -fvisibility=hidden -mgeneral-regs-only -fno-stack-protector
+                 -fcf-protection=none -fno-asynchronous-unwind-tables)
 
-# ---- The patcher, which contains the runtime. ${PATCHER} is its name, the rest are definitions for the runtime.
+# ---- The patcher, which contains the above. ${PATCHER} is its name, the rest are definitions for the runtime.
+set(PATCHER_SOURCES src/patcher/command_line.cpp src/patcher/elf.cpp)
 function(add_patcher PATCHER)
   set(RUNTIME ${PATCHER}-runtime)
   set(IMAGE ${CMAKE_CURRENT_BINARY_DIR}/${RUNTIME}.bin)
-  add_executable(${RUNTIME} src/runtime.c)
+  add_executable(${RUNTIME} ${RUNTIME_SOURCES})
   target_compile_options(${RUNTIME} PRIVATE ${STRICT_C} ${FREESTANDING})
-  target_compile_definitions(${RUNTIME} PRIVATE ${ARGN})
-  target_link_options(${RUNTIME} PRIVATE -nostdlib -static -Wl,--build-id=none,--no-warn-rwx-segments -T ${LAYOUT})
+  target_compile_definitions(${RUNTIME} PRIVATE _GNU_SOURCE ${ARGN})
+  target_link_options(${RUNTIME} PRIVATE -nostdlib -static -Wl,--build-id=none,--no-warn-rwx-segments,--no-relax -T ${LAYOUT})
   set_target_properties(${RUNTIME} PROPERTIES LINK_DEPENDS ${LAYOUT})
   add_custom_command(OUTPUT ${IMAGE} DEPENDS ${RUNTIME}
-                     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${RUNTIME}> ${IMAGE})
-  add_executable(${PATCHER} src/patcher.cpp)
+                     COMMAND ${CMAKE_OBJCOPY} -O binary -j .image $<TARGET_FILE:${RUNTIME}> ${IMAGE})
+  add_executable(${PATCHER} ${PATCHER_SOURCES})
   target_compile_options(${PATCHER} PRIVATE ${STRICT_CXX})
   target_compile_definitions(${PATCHER} PRIVATE RUNTIME_IMAGE="${IMAGE}")
-  set_property(SOURCE src/patcher.cpp APPEND PROPERTY OBJECT_DEPENDS ${IMAGE})
+  set_property(SOURCE src/patcher/elf.cpp APPEND PROPERTY OBJECT_DEPENDS ${IMAGE})
 endfunction()
 add_patcher(minibun)
 install(TARGETS minibun)
@@ -58,9 +78,8 @@ find_program(BUN bun)
 set(BUNS "${BUN}" CACHE STRING "Bun executables to test with")
 # This one freezes at every opportunity, and finds mistakes that would otherwise take days to show up.
 add_patcher(minibun-eager MINIBUN_EAGER)
-add_library(compressor OBJECT src/runtime.c)
+add_library(compressor OBJECT src/compression/page_codec.c)
 target_compile_options(compressor PRIVATE ${STRICT_C} ${FREESTANDING})
-target_compile_definitions(compressor PRIVATE MINIBUN_TEST)
 add_executable(runner tests/runner.cpp $<TARGET_OBJECTS:compressor>)
 target_compile_options(runner PRIVATE ${STRICT_CXX})
 
@@ -86,13 +105,20 @@ endforeach()
 find_program(CLANG_TIDY clang-tidy)
 find_program(CLANG_FORMAT clang-format)
 if(CLANG_TIDY AND CLANG_FORMAT)
-  set(SOURCES src/runtime.c src/patcher.cpp tests/runner.cpp)
-  add_custom_target(format COMMAND ${CLANG_FORMAT} -i ${SOURCES} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set(SOURCES ${RUNTIME_SOURCES} ${PATCHER_SOURCES} tests/runner.cpp)
+  file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS src/*.h src/*.hpp)
+  add_custom_target(format COMMAND ${CLANG_FORMAT} -i ${SOURCES} ${HEADERS} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set(LINT ${CMAKE_COMMAND} -E chdir ${CMAKE_CURRENT_SOURCE_DIR})
-  add_custom_target(lint COMMAND ${LINT} ${CLANG_FORMAT} --dry-run -Werror ${SOURCES})
+  add_custom_target(lint COMMAND ${LINT} ${CLANG_FORMAT} --dry-run -Werror ${SOURCES} ${HEADERS})
   foreach(SOURCE IN LISTS SOURCES)
     cmake_path(GET SOURCE STEM NAME)
-    add_custom_target(lint-${NAME} COMMAND ${LINT} ${CLANG_TIDY} --quiet -p ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE})
+    # The runtime is C, and has no other place for its state than static variables.
+    set(CHECKS "")
+    if(SOURCE MATCHES "\\.c$")
+      set(CHECKS --checks=-cppcoreguidelines-avoid-non-const-global-variables)
+    endif()
+    add_custom_target(lint-${NAME}
+                      COMMAND ${LINT} ${CLANG_TIDY} --quiet ${CHECKS} -p ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE})
     add_dependencies(lint lint-${NAME})
   endforeach()
   add_dependencies(lint minibun)

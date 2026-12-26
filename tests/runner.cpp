@@ -32,8 +32,11 @@
 #include <vector>
 
 extern "C" {
-std::uint32_t slim_test_pack(const unsigned char *page, unsigned char *out);
-void slim_test_unpack(const unsigned char *in, std::uint32_t size, unsigned char *page);
+// From src/compression/page_codec.h
+void prepare_packer(void *memory);
+std::uint32_t pack_page(void *memory, const unsigned char *page, unsigned char *out);
+void prepare_unpacking();
+void unpack_page(const unsigned char *in, std::uint32_t size, unsigned char *page);
 }
 
 namespace {
@@ -173,19 +176,26 @@ void patch(const Tools &tools, const fs::path &program, const fs::path &patched)
 // ---------------------------------------------------------------- the compressor
 
 constexpr std::size_t kPage = 4096;
+constexpr std::size_t kPackerSize = 5 * kPage;
 constexpr std::size_t kMargin = 8;         // both directions may go this far past the end
 constexpr unsigned char kUntouched = 0xa5; // what is there
 
 using Page = std::vector<unsigned char>;
 
 void check_round_trip(const Page &page) {
+  static std::vector<std::uint64_t> packer;
+  if (packer.empty()) {
+    packer.resize(kPackerSize / sizeof(std::uint64_t));
+    prepare_packer(packer.data());
+    prepare_unpacking();
+  }
   std::vector<unsigned char> packed(2 * kPage + kMargin);
   Page unpacked(kPage + 2 * kMargin, kUntouched);
-  const std::uint32_t size = slim_test_pack(page.data(), packed.data());
+  const std::uint32_t size = pack_page(packer.data(), page.data(), packed.data());
   check(size > 0 && size <= kPage, "wrong size");
   // Whatever comes next in memory must not matter.
   std::fill(packed.begin() + size, packed.end(), kUntouched);
-  slim_test_unpack(packed.data(), size, unpacked.data());
+  unpack_page(packed.data(), size, unpacked.data());
   check(std::equal(page.begin(), page.end(), unpacked.begin()), "a page came back different");
   check(std::all_of(unpacked.end() - kMargin, unpacked.end(), [](unsigned char c) { return c == kUntouched; }),
         "it wrote past the end");
