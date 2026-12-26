@@ -86,8 +86,8 @@ void restore_page(struct frozen_memory *f, const struct mapping *region, uint64_
   if (e->page == address / PAGE) refill(f, e); // there is always one more entry than counted
   reopen(PAGE_DOWN(address), PAGE, region->protection);
   f->spent_ns += FAULT_NS;
-  f->restored_pages++;
-  if (!__atomic_exchange_n(&f->touched, 1, __ATOMIC_RELAXED)) wake_waiter(&f->touched);
+  if (++f->restored_pages > f->tolerable && !__atomic_exchange_n(&f->touched, 1, __ATOMIC_RELAXED))
+    wake_waiter(&f->touched);
 }
 uint64_t text_size(struct frozen_memory *f, uint64_t start) {
   uint64_t at = start;

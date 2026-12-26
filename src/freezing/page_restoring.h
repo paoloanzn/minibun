@@ -83,7 +83,8 @@ struct frozen_memory {
   uint8_t *scratch; // room for one page, for whoever has the lock
   uint64_t hash_seed;
   uint64_t restored_pages; // one by one, since the last pass
-  int touched;             // whether there are any
+  uint64_t tolerable;      // how many of them don't matter
+  int touched;             // whether there are more than that
   uint64_t spent_ns;       // on demand paging since the last look at it
   uint64_t region_count;
   struct mapping regions[MAX_REGIONS]; // evicted address ranges, sorted

@@ -28,7 +28,7 @@ enum {
   QUIET_SHARE = 50,
   CREDIT_SHARE = 20,                   // but spend at most one part in this many of the time on saving memory
   MAX_CREDIT_US = 100000,              // which can be saved up
-  REFREEZE_PAGES = 64 / (PAGE / 4096), // evict what has come back when it is more than this
+  REFREEZE_PAGES = 16 / (PAGE / 4096), // evict what has come back when it is more than this
   REFREEZE_US = 100000,                // but not more often than this
 };
 #else
@@ -102,7 +102,7 @@ static void after_waking(struct frozen_memory *f, struct detector *d, uint64_t n
   if (f->archive.area_size && cpu - d->awake_cpu > FORGET_AFTER_US * US) forget_archive();
 }
 static int came_back(const struct frozen_memory *f, const struct detector *d, uint64_t now) {
-  return f->restored_pages > REFREEZE_PAGES && now - d->last_freeze > REFREEZE_US * US;
+  return f->restored_pages > f->tolerable && now - d->last_freeze > REFREEZE_US * US;
 }
 /** Freezing pays off if the program stays quiet for longer than it takes. Nobody knows, but if it has been quiet for
  * that long already, it is likely. Otherwise, a program that waits for something while it starts would be frozen there.
@@ -143,9 +143,9 @@ static void tick(struct frozen_memory *f, struct detector *d) {
 }
 /** While it is frozen, there is nothing to do until the program touches something. */
 static void wait_for_tick(struct frozen_memory *f, struct detector *d) {
-  if (d->was_frozen && !f->restored_pages) {
+  if (d->was_frozen && !__atomic_load_n(&f->touched, __ATOMIC_RELAXED)) {
     wait_for_change(&f->touched, 0, TICK_FROZEN_US * US);
-    if (!f->restored_pages) return;
+    if (!__atomic_load_n(&f->touched, __ATOMIC_RELAXED)) return;
     d->tick_us = TICK_TOUCHED_US;
   }
   sleep_ns(d->tick_us * US);
@@ -153,6 +153,7 @@ static void wait_for_tick(struct frozen_memory *f, struct detector *d) {
 noreturn void detect_idle(void) {
   struct frozen_memory *f = frozen_memory();
   struct detector d = {.tick_us = TICK_BUSY_US, .last_cpu = cpu_ns(), .last_time = now_ns()};
+  f->tolerable = REFREEZE_PAGES;
   start_quiet(&d, d.last_time);
   d.credit_ns = (long)(MAX_CREDIT_US * US);
   for (;;) {
