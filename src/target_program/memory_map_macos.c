@@ -58,22 +58,7 @@ static int is_malloc(uint32_t tag) {
          tag == VM_MEMORY_MALLOC_SMALL;
 }
 
-/** The variables of the libraries that our own threads call into, and what the dynamic linker protects specially. */
-enum { MAX_NEEDED = 64 };
-static struct range needed[MAX_NEEDED];
-static uint32_t needed_count;
-static struct range libraries; // all of those of the system
-static const struct dyld_all_image_infos *images;
-static uint32_t first_images; // how many there were at the start
-
-static int is_needed(uint64_t page) {
-  for (uint32_t i = 0; i < needed_count; i++) {
-    if (needed[i].start < page + PAGE && needed[i].end > page) return 1;
-  }
-  return 0;
-}
-/** The segments of a library with that name, or all with variables if there is none. */
-static void need_segments(const struct mach_header_64 *header, const char *name) {
+void for_each_segment(const struct mach_header_64 *header, use_segment *use, void *context) {
   const uint8_t *at = (const uint8_t *)(header + 1);
   uint64_t slide = 0;
   for (uint32_t i = 0; i < header->ncmds; i++) {
@@ -81,38 +66,62 @@ static void need_segments(const struct mach_header_64 *header, const char *name)
     at += s->cmdsize;
     if (s->cmd != LC_SEGMENT_64) continue;
     if (!strncmp(s->segname, SEG_TEXT, sizeof s->segname)) slide = (uint64_t)header - s->vmaddr;
-    int fits = name ? !strncmp(s->segname, name, sizeof s->segname) : (s->maxprot & VM_PROT_WRITE) != 0;
-    if (fits && needed_count < MAX_NEEDED)
-      needed[needed_count++] = (struct range){s->vmaddr + slide, s->vmaddr + slide + s->vmsize};
+    use(s, s->vmaddr + slide, context);
   }
 }
-extern const void *_dyld_get_shared_cache_range(size_t *size);
-static void find_libraries(void) {
+
+/** Address ranges in the program and the libraries that it started with. */
+enum { MAX_RANGES = 512 };
+struct ranges {
+  struct range list[MAX_RANGES];
+  uint32_t count;
+};
+static struct ranges variables; // sorted
+static struct ranges needed;    // those of our own threads, and what the dynamic linker protects specially
+static const struct dyld_all_image_infos *images;
+static uint32_t first_images; // how many there were at the start
+
+static void add_range(struct ranges *r, struct range range) {
+  uint32_t i = r->count;
+  if (r->count == MAX_RANGES) return;
+  for (; i && r->list[i - 1].start > range.start; i--) r->list[i] = r->list[i - 1];
+  r->list[i] = range;
+  r->count++;
+}
+static void add_segment(const struct segment_command_64 *s, uint64_t start, void *all_needed) {
+  if (!(s->maxprot & VM_PROT_WRITE) || !strncmp(s->segname, "__MINIBUN", strlen("__MINIBUN"))) return;
+  int special = all_needed || !strncmp(s->segname, "__TPRO_CONST", sizeof s->segname);
+  add_range(special ? &needed : &variables, (struct range){PAGE_DOWN(start), PAGE_UP(start + s->vmsize)});
+}
+static int is_needed(uint64_t page) {
+  for (uint32_t i = 0; i < needed.count; i++) {
+    if (page >= needed.list[i].start && page < needed.list[i].end) return 1;
+  }
+  return 0;
+}
+static void find_variables(void) {
   const void *used[] = {(const void *)mach_msg, (const void *)memcpy, (const void *)pthread_self};
   task_dyld_info_data_t dyld;
   mach_msg_type_number_t count = TASK_DYLD_INFO_COUNT;
-  size_t size = 0;
-  uint64_t start = (uint64_t)_dyld_get_shared_cache_range(&size);
-  if (!start || task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&dyld, &count)) return;
+  if (task_info(mach_task_self(), TASK_DYLD_INFO, (task_info_t)&dyld, &count)) return;
   images = (const struct dyld_all_image_infos *)dyld.all_image_info_addr;
-  need_segments((const struct mach_header_64 *)images->dyldImageLoadAddress, 0);
+  for_each_segment((const struct mach_header_64 *)images->dyldImageLoadAddress, add_segment, &needed);
   for (uint32_t i = 0; i < sizeof used / sizeof *used; i++) {
     Dl_info info;
     if (!dladdr(used[i], &info)) return;
-    need_segments(info.dli_fbase, 0);
+    for_each_segment(info.dli_fbase, add_segment, &needed);
   }
   first_images = _dyld_image_count();
   for (uint32_t i = 0; i < first_images; i++)
-    need_segments((const struct mach_header_64 *)_dyld_get_image_header(i), "__TPRO_CONST");
-  if (needed_count < MAX_NEEDED) libraries = (struct range){start, start + size};
+    for_each_segment((const struct mach_header_64 *)_dyld_get_image_header(i), add_segment, 0);
+  if (needed.count == MAX_RANGES || variables.count == MAX_RANGES) variables.count = 0;
 }
 /** Libraries of the system use their memory in system calls that we don't see. But none of those that a Bun program
  *  starts with does so on its own, only when the program calls a function that might. */
 static int is_system_idle(void) {
-  return is_program_known() && libraries.end && images->infoArrayCount <= first_images && !has_idle_workers();
+  return is_program_known() && variables.count && images->infoArrayCount <= first_images && !has_idle_workers();
 }
 
-static int is_in(struct range range, uint64_t address) { return address >= range.start && address < range.end; }
 static int add_mapping(struct memory_map *map, struct range range, const region_info *info, int system) {
   if (map->mapping_count == MAX_MAPPINGS) return 0;
   map->mappings[map->mapping_count++] = (struct mapping){.start = range.start,
@@ -140,8 +149,8 @@ void drop_clean_pages(void) {
   }
   clean_count = 0;
 }
-/** Has the variables of libraries and of the program. Most of that is still as it is in the file. */
-static int add_variables(struct memory_map *map, struct range all, const region_info *info) {
+/** Most of that is still as it is in the file. */
+static int add_changed_pages(struct memory_map *map, struct range all, const region_info *info) {
   struct range part = {all.start, all.start};
   int changed = 0; // the pages of the part
   for (uint64_t at = all.start; at <= all.end; at += PAGE) {
@@ -160,16 +169,26 @@ static int add_variables(struct memory_map *map, struct range all, const region_
   }
   return 1;
 }
+/** What the region has of the program's and the libraries' variables. */
+static int add_variables(struct memory_map *map, struct range region, const region_info *info) {
+  uint64_t done = region.start; // segments of libraries share pages
+  for (uint32_t i = 0; i < variables.count; i++) {
+    const struct range part = {max(variables.list[i].start, done), min(variables.list[i].end, region.end)};
+    if (part.start >= part.end) continue;
+    if (!add_changed_pages(map, part, info)) return 0;
+    done = part.end;
+  }
+  return 1;
+}
 static int add_region_of_kind(struct memory_map *map, struct range range, const region_info *info, int system_idle) {
   const vm_prot_t both = VM_PROT_READ | VM_PROT_WRITE;
-  const struct range program = {(uint64_t)program_header(), (uint64_t)minibun_image};
   if (info->is_submap || info->user_wired_count || !info->protection || (info->protection & VM_PROT_EXECUTE)) return 1;
   if (is_heap(info->user_tag)) {
     return info->external_pager || info->protection != both || add_mapping(map, range, info, 0);
   }
   if (!system_idle || (info->max_protection & both) != both) return 1;
   if (is_malloc(info->user_tag)) return add_mapping(map, range, info, 1);
-  return (!is_in(libraries, range.start) && !is_in(program, range.start)) || add_variables(map, range, info);
+  return add_variables(map, range, info);
 }
 int read_mappings(struct memory_map *map) {
   region_info info;
@@ -269,7 +288,7 @@ void discard(uint64_t start, uint64_t size) {
     die();
 }
 int open_memory(void) {
-  find_libraries();
+  find_variables();
   uint8_t *page = allocate(PAGE);
   const uint8_t value = 42;
   if (!page) return 0;
@@ -315,26 +334,16 @@ static int open_program(void) {
 }
 /** Everything in the program's file that nobody ever writes to. The program's header says so, but the mappings don't:
  *  the dynamic linker makes what it has filled in read-only too. */
-static void add_code(const struct segment_command_64 *s, uint64_t slide) {
-  uint64_t start = s->vmaddr + slide;
+static void add_code(const struct segment_command_64 *s, uint64_t start, void *unused) {
+  (void)unused;
   if (!s->filesize || (s->maxprot & VM_PROT_WRITE) || start >= (uint64_t)minibun_image || code_count == MAX_CODE)
     return;
   code[code_count++] = (struct code){start, start + PAGE_UP(s->filesize), s->fileoff, s->initprot};
 }
 void find_code(void) {
-  const struct mach_header_64 *header = (const struct mach_header_64 *)program_header();
-  const uint8_t *at = (const uint8_t *)(header + 1);
-  uint64_t slide = 0;
   if (program_file >= 0) return;
   program_file = open_program();
-  if (program_file < 0) return;
-  for (uint32_t i = 0; i < header->ncmds; i++) {
-    const struct segment_command_64 *s = (const struct segment_command_64 *)at;
-    at += s->cmdsize;
-    if (s->cmd != LC_SEGMENT_64) continue;
-    if (!s->fileoff && s->filesize) slide = (uint64_t)header - s->vmaddr; // the header is at the start of the file
-    add_code(s, slide);
-  }
+  if (program_file >= 0) for_each_segment((const struct mach_header_64 *)program_header(), add_code, 0);
 }
 /** Mapping the same again leaves nothing resident. Threads that are running there only notice a delay. */
 void drop_code(void) {

@@ -25,20 +25,38 @@ struct archive {
 
 #ifdef TRACE
 #include <unistd.h>
-static inline char *log_text(char *o, const char *s) { while (*s) *o++ = *s++; *o++ = ' '; return o; }
+static inline char *log_text(char *o, const char *s) {
+  while (*s) *o++ = *s++;
+  *o++ = ' ';
+  return o;
+}
 static inline char *log_number(char *o, uint64_t v, unsigned base) {
-  char d[24]; int n = 0;
-  do { d[n++] = "0123456789abcdef"[v % base]; v /= base; } while (v);
+  char d[24];
+  int n = 0;
+  do {
+    d[n++] = "0123456789abcdef"[v % base];
+    v /= base;
+  } while (v);
   while (n) *o++ = d[--n];
   *o++ = ' ';
   return o;
 }
-static inline void log_line(const char *what, const char *name, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-  char line[256]; char *o = log_text(line, what);
-  o = log_number(o, now_ns() / 1000000, 10); o = log_text(o, name); o = log_number(o, a, 16); o = log_number(o, b, 16); o = log_number(o, c, 10); o = log_number(o, d, 10); o = log_number(o, e, 10);
-  *o++ = '\n'; write(2, line, (size_t)(o - line));
+static inline void log_line(const char *what, const char *name, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
+                            uint64_t e) {
+  char line[256];
+  char *o = log_text(line, what);
+  o = log_number(o, now_ns() / 1000000, 10);
+  o = log_text(o, name);
+  o = log_number(o, a, 16);
+  o = log_number(o, b, 16);
+  o = log_number(o, c, 10);
+  o = log_number(o, d, 10);
+  o = log_number(o, e, 10);
+  *o++ = '\n';
+  write(2, line, (size_t)(o - line));
 }
-#define LOG(what, name, a, b, c, d, e) log_line(what, name, (uint64_t)(a), (uint64_t)(b), (uint64_t)(c), (uint64_t)(d), (uint64_t)(e))
+#define LOG(what, name, a, b, c, d, e)                                                                                 \
+  log_line(what, name, (uint64_t)(a), (uint64_t)(b), (uint64_t)(c), (uint64_t)(d), (uint64_t)(e))
 #else
 #define LOG(...) (void)0
 #endif
@@ -64,6 +82,7 @@ struct frozen_memory {
   struct mapping *regions; // evicted address ranges, sorted
   uint64_t region_count, hash_seed;
   uint64_t restored_pages; // one by one, since the last pass
+  int touched;             // whether there are any
   uint64_t spent_ns;       // on demand paging since the last look at it
 };
 enum { MAX_REGIONS = 8192 };

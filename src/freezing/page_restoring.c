@@ -89,6 +89,7 @@ void restore_page(struct frozen_memory *f, const struct mapping *region, uint64_
   reopen(PAGE_DOWN(address), PAGE, region->protection);
   f->spent_ns += FAULT_NS;
   f->restored_pages++;
+  if (!__atomic_exchange_n(&f->touched, 1, __ATOMIC_RELAXED)) wake_waiter(&f->touched);
 }
 uint64_t text_size(struct frozen_memory *f, uint64_t start) {
   uint64_t at = start;

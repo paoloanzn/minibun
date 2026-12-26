@@ -378,6 +378,7 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   p->again = f->frozen;
   map_in_use = p->map;
   f->restored_pages = 0;
+  __atomic_store_n(&f->touched, 0, __ATOMIC_RELAXED);
   int done = prepare_freeze(f, p);
   if (!done && !p->again && f->frozen) thaw(f);
   release_lock(&f->lock);
@@ -389,7 +390,11 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   if (f->frozen) fill_holes(&f->archive);
   LOG("@p", "us", 0, 0, t_map / 1000, t_stop / 1000, t_pause / 1000);
   LOG("@p", "evict", n_pause, n_batch, t_evict / 1000, f->region_count, f->restored_pages);
-  LOG("@f", !done ? "failed" : p->again ? "again" : "first", 0, 0, p->map->mapping_count, f->archive.count, f->archive.size >> 10);
+  LOG("@f",
+      !done      ? "failed"
+      : p->again ? "again"
+                 : "first",
+      0, 0, p->map->mapping_count, f->archive.count, f->archive.size >> 10);
   release_lock(&f->lock);
   return done;
 }

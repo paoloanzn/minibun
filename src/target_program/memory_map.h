@@ -61,6 +61,11 @@ void find_code(void);
 void drop_code(void);
 void track_code(int on);
 #ifdef __APPLE__
+struct mach_header_64;
+struct segment_command_64;
+typedef void use_segment(const struct segment_command_64 *segment, uint64_t start, void *context);
+/** Goes through the segments of the program or of a library. */
+void for_each_segment(const struct mach_header_64 *header, use_segment *use, void *context);
 /** The same for what else can be read again, as of the last read_mappings(). All threads must be stopped. */
 void drop_clean_pages(void);
 #endif

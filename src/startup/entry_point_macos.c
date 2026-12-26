@@ -1,4 +1,5 @@
 // The dynamic linker calls this in place of main(). It starts threads of our own, and goes on to the program.
+#include "../compression/page_codec.h"
 #include "../freezing/idle_detector.h"
 #include "../freezing/page_restoring.h"
 #include "../interception/system_calls.h"
@@ -7,6 +8,9 @@
 #include "entry_point.h"
 
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -24,6 +28,7 @@ __attribute__((used, section("__TEXT,__minibun"))) static const volatile struct 
   int64_t main;           // its own one
   int64_t find;           // where the program has the address of dlsym()
   int64_t known;          // whether the patcher knows all functions that it imports
+  int64_t operators;      // whether it has operators new and delete of its own, for libraries too
   char names[NAMES_SIZE]; // of the functions that we import
 } header = {.magic = {'m', 'i', 'n', 'i', 'b', 'u', 'n', '1'}};
 
@@ -40,6 +45,70 @@ static void link_imports(void) {
     *import = (uint64_t)find(RTLD_DEFAULT, (const char *)header.names + *import);
   }
 }
+
+/** The dynamic linker would have libraries use the program's operators new and delete, all of those that the system
+ * has, loaded or not, which takes 7 MB. So the patcher tells it not to, and we do the same only for those that are
+ * loaded. */
+static const char *const operators[] = {
+    "_Znwm",
+    "_ZnwmRKSt9nothrow_t",
+    "_ZnwmSt11align_val_t",
+    "_ZnwmSt11align_val_tRKSt9nothrow_t",
+    "_Znam",
+    "_ZnamRKSt9nothrow_t",
+    "_ZnamSt11align_val_t",
+    "_ZnamSt11align_val_tRKSt9nothrow_t",
+    "_ZdlPv",
+    "_ZdlPvRKSt9nothrow_t",
+    "_ZdlPvSt11align_val_t",
+    "_ZdlPvSt11align_val_tRKSt9nothrow_t",
+    "_ZdaPv",
+    "_ZdaPvRKSt9nothrow_t",
+    "_ZdaPvSt11align_val_t",
+    "_ZdaPvSt11align_val_tRKSt9nothrow_t",
+    "_ZdlPvm",
+    "_ZdaPvm",
+    "_ZdlPvmSt11align_val_t",
+    "_ZdaPvmSt11align_val_t",
+};
+enum { OPERATORS = sizeof operators / sizeof *operators };
+static struct {
+  uint64_t system, program;
+} addresses[OPERATORS];
+
+static uint64_t replacement_of(uint64_t address) {
+  for (uint32_t i = 0; i < OPERATORS; i++) {
+    if (address == addresses[i].system) return addresses[i].program;
+  }
+  return 0;
+}
+static void replace_operators_in(const struct segment_command_64 *segment, uint64_t start, void *unused) {
+  (void)unused;
+  if (!(segment->maxprot & VM_PROT_WRITE) || start % WORD) return;
+  for (uint64_t at = start; at < start + segment->filesize; at += WORD) {
+    uint64_t program = replacement_of(*(const uint64_t *)at);
+    if (!program) continue;
+    int constant = segment->flags & SG_READ_ONLY || strstr(segment->segname, "_CONST");
+    if (constant) protect(PAGE_DOWN(at), PAGE, VM_PROT_READ | VM_PROT_WRITE);
+    *(uint64_t *)at = program;
+    if (constant) protect(PAGE_DOWN(at), PAGE, VM_PROT_READ);
+  }
+}
+/** The dynamic linker calls this for each library that is there, and later before each new one starts. */
+static void replace_operators(const struct mach_header *library, intptr_t slide) {
+  (void)slide;
+  if ((const uint8_t *)library != program_header())
+    for_each_segment((const struct mach_header_64 *)library, replace_operators_in, 0);
+}
+static void find_operators(void) {
+  void *library = dlopen("/usr/lib/libc++.1.dylib", RTLD_NOLOAD | RTLD_LAZY);
+  for (uint32_t i = 0; library && i < OPERATORS; i++) {
+    addresses[i].program = (uint64_t)dlsym(RTLD_MAIN_ONLY, operators[i]);
+    if (addresses[i].program) addresses[i].system = (uint64_t)dlsym(library, operators[i]);
+  }
+  _dyld_register_func_for_add_image(replace_operators);
+}
+
 static void *run_detector(void *unused) {
   (void)unused;
   pthread_setname_np("minibun");
@@ -64,6 +133,7 @@ static void start(void) {
 __attribute__((visibility("default"))) int minibun_main(int argc, char **argv, char **environment, char **apple);
 int minibun_main(int argc, char **argv, char **environment, char **apple) {
   link_imports();
+  if (header.operators) find_operators();
   const char *setting = getenv("MINIBUN"); // NOLINT(concurrency-mt-unsafe): there is one thread
   if (!setting || strcmp(setting, "0") != 0) start();
   return ((main_function *)(minibun_image + header.main))(argc, argv, environment, apple);

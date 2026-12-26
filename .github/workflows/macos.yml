@@ -14,6 +14,7 @@ jobs:
           - {os: macos-15, bun: 1.4.5}
           - {os: macos-15, bun: 1.2.23}
           - {os: macos-26, bun: 1.5.0}
+          - {os: macos-15, bun: 1.5.0}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

@@ -42,6 +42,10 @@ void set_thread_local_size(uint64_t size) { thread_local_size = size; }
 // ---------------------------------------------------------------- waiting
 
 void wait_while(const int *value, int expected) { CALL4(SYS_futex, value, FUTEX_WAIT_PRIVATE, expected, 0); }
+void wait_for_change(const int *value, int expected, uint64_t at_most_ns) {
+  const struct timespec time = {0, (long)at_most_ns};
+  CALL4(SYS_futex, value, FUTEX_WAIT_PRIVATE, expected, &time);
+}
 void wake_waiter(const int *value) { CALL3(SYS_futex, value, FUTEX_WAKE_PRIVATE, 1); }
 
 static uint64_t clock_ns(int clock) {

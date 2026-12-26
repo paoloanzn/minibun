@@ -27,4 +27,5 @@ uint64_t cpu_ns(void);
 void sleep_ns(uint64_t duration);
 /** Sleeps until wake_waiter(), unless *value is something else already. May also return for no reason. */
 void wait_while(const int *value, int expected);
+void wait_for_change(const int *value, int expected, uint64_t at_most_ns);
 void wake_waiter(const int *value);

@@ -42,7 +42,7 @@ constexpr std::string_view kLinkSegment = "__LINKEDIT";
 /** What the runtime has at the start of its section "__minibun" (see src/startup/entry_point_macos.c). */
 struct RuntimeHeader {
   std::array<char, 8> magic;
-  std::int64_t program, main, find, known;
+  std::int64_t program, main, find, known, operators;
 };
 constexpr std::size_t kNamesSize = 4096; // of the names after it
 
@@ -526,6 +526,7 @@ void fill_header(std::span<const unsigned char> file, const Layout &layout, Runt
   header.main = distance + static_cast<std::int64_t>(read_at<entry_point_command>(file, layout.main_command).entryoff);
   header.find = static_cast<std::int64_t>(find_function(file, layout) - address);
   header.known = knows_imports(read_imports(file, layout), runtime) ? 1 : 0;
+  header.operators = (layout.header.flags & MH_WEAK_DEFINES) != 0 ? 1 : 0; // the runtime does what that is for
   write_at(runtime.image, runtime.header, header);
 }
 /** Those of the program, with ours, which start at our main function. */
@@ -566,6 +567,7 @@ Bytes patch_macho(std::span<const unsigned char> file) {
   result.insert(result.end(), runtime.image.begin(), runtime.image.end());
   result.insert(result.end(), end, file.end());
   mach_header_64 head = layout.header;
+  head.flags &= ~static_cast<std::uint32_t>(MH_WEAK_DEFINES);
   head.ncmds = static_cast<std::uint32_t>(commands.size());
   head.sizeofcmds = static_cast<std::uint32_t>(size_of(commands));
   write_at(result, 0, head);
