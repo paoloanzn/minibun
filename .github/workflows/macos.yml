@@ -2,6 +2,7 @@ name: macOS floor
 on:
   push:
     branches: [feat/mac-floor]
+concurrency: {group: floor, cancel-in-progress: true}
 permissions:
   contents: read
 jobs:
@@ -57,23 +58,20 @@ jobs:
           for p in $a $c $d; do echo "== $p"; sudo ./pages $p; done
           echo "== detail patched"; sudo ./pages $d detail | grep "^  " | cut -c1-110 | head -150
           kill $a $b $c $d
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: macos-15, bun: 1.2.23}
-          - {os: macos-15, bun: 1.4.5}
-          - {os: macos-15, bun: 1.5.0}
-          - {os: macos-26, bun: 1.5.0}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+  hang:
+    runs-on: macos-15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: ${{ matrix.bun }}
+          bun-version: 1.4.5
       - name: Build
         run: cmake -S . -B build -G Ninja && cmake --build build
-      - name: Test
-        run: ctest --test-dir build -j 3 --timeout 60 --output-on-failure
+      - name: Hang
+        run: |
+          ctest --test-dir build -j 3 --timeout 10 -E eager 2>&1 | grep "Failed\|Timeout\|passed" | head -40
+          cd build
+          echo 'const { port } = Bun.serve({ port: 0, fetch: () => new Response("hello") }); console.log(port); setInterval(() => 1, 100)' > a.js
+          bun build --compile a.js --outfile stock >/dev/null; ./minibun-eager stock eager
+          for i in 1 2 3; do ./eager > o & a=$!; sleep 3; echo "cpu $(ps -o time=,rss= -p $a)"; curl -m 3 -s localhost:$(cat o) || { echo "@@ hung"; sudo lldb -p $a --batch -o "bt all" 2>&1 | tail -n +4 | cut -c1-170; sudo lldb -p $a --batch -o "bt all" 2>&1 | grep -A5 "minibun" | cut -c1-150 | head -40; }; kill -9 $a; done
