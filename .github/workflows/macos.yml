@@ -36,6 +36,7 @@ jobs:
           sleep 6; echo "@@ after a request $(ps -o rss=,time= -p $a)"
           sudo atos -p $a $(grep "^@t" log | awk '{print "0x"$5}' | sort -u) > names 2>&1; grep "^@t" log | awk '{print "0x"$5}' | sort -u | paste -d' ' - names | cut -c1-110 > map
           vmmap $a > maps 2>/dev/null; kill $a
+          grep '^@q' log || true; echo '== end of probe'
           awk 'NR==FNR {k=$1; $1=""; n[k]=$0; next} /^@t/ {print $1, $2, $3, $4, n["0x"$5]; next} {print}' map log > full; awk '$1=="@t" {if ($2-l>5) print "@t", $2, "touches"; l=$2; next} {print}' full | cat - samples | sort -s -n -k2,2 | grep -v '^@p' | head -230; echo '== touches'; grep '^@t' full | tail -150
           atos -o /usr/lib/libSystem.B.dylib 0 >/dev/null 2>&1; image=$(vmmap $$ >/dev/null 2>&1; true)
   hang:
