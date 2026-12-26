@@ -67,7 +67,7 @@ typedef void use_segment(const struct segment_command_64 *segment, uint64_t star
 /** Goes through the segments of the program or of a library. */
 void for_each_segment(const struct mach_header_64 *header, use_segment *use, void *context);
 /** The same for what else can be read again, as of the last read_mappings(). All threads must be stopped. */
-void drop_clean_pages(void);
+void drop_clean_pages(const struct memory_map *map);
 #endif
 
 static inline uint64_t min(uint64_t a, uint64_t b) { return a < b ? a : b; }

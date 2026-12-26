@@ -115,16 +115,15 @@ static int store_page_again(struct frozen_memory *f, void *packer, uint64_t addr
   struct archive *a = &f->archive;
   struct entry *e = first_entry(a, address / PAGE);
   if (e->page != address / PAGE) return 0;
-  static uint8_t packed[MAX_PACKED];
   uint64_t index = (uint64_t)(e - a->entries);
   uint64_t hash = hash_page(page, f->hash_seed);
   if (!a->sizes[index] || hash != a->hashes[index]) {
-    uint32_t size = pack_page(packer, page, packed);
+    uint32_t size = pack_page(packer, page, f->scratch);
     if (size > a->sizes[index]) {
       *e = make_entry(address, 1, a->size);
       a->size += size;
     }
-    memcpy(a->data + e->offset, packed, size);
+    memcpy(a->data + e->offset, f->scratch, size);
     a->sizes[index] = (uint16_t)size;
     a->hashes[index] = hash;
   }
@@ -138,9 +137,9 @@ static void free_archive(struct archive *a) {
 }
 /** Reserves room for that many pages. */
 static int allocate_archive(struct archive *a, uint64_t pages) {
-  uint64_t entries = PAGE_UP(pages * sizeof(struct entry));
-  uint64_t hashes = PAGE_UP(pages * sizeof(uint64_t));
-  uint64_t sizes = PAGE_UP(pages * sizeof(uint16_t));
+  uint64_t entries = pages * sizeof(struct entry);
+  uint64_t hashes = pages * sizeof(uint64_t);
+  uint64_t sizes = pages * sizeof(uint16_t);
   uint64_t capacity = min(pages * PAGE, MAX_ARCHIVE);
   uint64_t size = entries + hashes + sizes + capacity;
   uint8_t *area = allocate(size);
@@ -159,13 +158,15 @@ static uint64_t max_pages(void) {
   resident_pages(&all, &file);
   return (all - min(file, all) + 1024) * 2;
 }
-/** Pages that have changed leave holes, so once these add up, everything else moves to a new archive. */
+/** Pages that have changed leave holes, and there is room for more pages than there turned out to be. So once these add
+ *  up, everything moves to a new archive. */
 static void fill_holes(struct archive *a) {
-  enum { HOLES_SHARE = 8 }; // at most one part in this many of the data
+  enum { HOLES_SHARE = 8, LISTS = 3, SPARE = 4 }; // at most one part in this many of the data
   uint64_t used = 0;
   for (uint64_t i = 0; i < a->count; i++) used += a->sizes[i];
   struct archive tidy;
-  if (a->size - used <= a->size / HOLES_SHARE || !allocate_archive(&tidy, a->max_count)) return;
+  uint64_t holes = a->size - used + (a->max_count > a->count + SPARE ? LISTS * PAGE : 0);
+  if (holes <= a->size / HOLES_SHARE || !allocate_archive(&tidy, a->count + SPARE)) return;
   for (; tidy.count < a->count; tidy.count++) {
     const struct entry *e = &a->entries[tidy.count];
     uint16_t size = a->sizes[tidy.count];
@@ -343,7 +344,7 @@ static int begin_freeze(struct frozen_memory *f, const struct pass *p) {
   f->number++;
   f->frozen = 1;
   pin(p->map, (uint64_t)p->packer, (uint64_t)p->packer + PACKER_SIZE);
-  pin(p->map, (uint64_t)f->regions, (uint64_t)(f->regions + MAX_REGIONS));
+  pin(p->map, (uint64_t)f->scratch, (uint64_t)f->scratch + SCRATCH_SIZE);
   pin_archive(p->map, &f->archive);
   pin_archive(p->map, &f->previous);
   return 1;
@@ -388,6 +389,7 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   map_in_use = 0;
   free_archive(&f->previous);
   if (f->frozen) fill_holes(&f->archive);
+  discard((uint64_t)f->scratch, SCRATCH_SIZE);
   LOG("@p", "us", 0, 0, t_map / 1000, t_stop / 1000, t_pause / 1000);
   LOG("@p", "evict", n_pause, n_batch, t_evict / 1000, f->region_count, f->restored_pages);
   LOG("@f",

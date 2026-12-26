@@ -12,8 +12,6 @@ enum {
   FAULT_NS = 11000, // and of putting back one page on demand
 };
 
-static uint8_t contents[PAGE + WORD]; // for one at a time, by whoever has the lock
-
 void take_lock(struct lock *lock) {
   int expected = 0;
   if (__atomic_compare_exchange_n(&lock->taken, &expected, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
@@ -42,8 +40,8 @@ int prepare_frozen_memory(uint64_t seed) {
   struct frozen_memory *f = frozen_memory();
   prepare_unpacking();
   f->hash_seed = seed;
-  f->regions = allocate(MAX_REGIONS * sizeof *f->regions);
-  return f->regions != 0;
+  f->scratch = allocate(SCRATCH_SIZE);
+  return f->scratch != 0;
 }
 
 /** The index of the first region that ends after `address`. */
@@ -79,8 +77,8 @@ struct entry *first_entry(const struct archive *a, uint64_t page) {
 /** Fills a page that is still inaccessible to everyone else, so nobody can see it half done. */
 static void refill(struct frozen_memory *f, struct entry *e) {
   if (e->restored) return;
-  unpack_page(f->archive.data + e->offset, f->archive.sizes[e - f->archive.entries], contents);
-  fill_page(e->page * PAGE, contents);
+  unpack_page(f->archive.data + e->offset, f->archive.sizes[e - f->archive.entries], f->scratch);
+  fill_page(e->page * PAGE, f->scratch);
   e->restored = 1;
 }
 void restore_page(struct frozen_memory *f, const struct mapping *region, uint64_t address) {
@@ -96,9 +94,9 @@ uint64_t text_size(struct frozen_memory *f, uint64_t start) {
   while (at < start + PAGE) {
     uint64_t length = PAGE - at % PAGE;
     restore_range(f, at, length);
-    if (!copy_in(contents, at, length)) break;
+    if (!copy_in(f->scratch, at, length)) break;
     for (uint64_t i = 0; i < length; i++, at++) {
-      if (!contents[i]) return at - start + 1;
+      if (!f->scratch[i]) return at - start + 1;
     }
   }
   return at - start;

@@ -53,8 +53,8 @@ file(CONFIGURE OUTPUT ${LAYOUT} @ONLY CONTENT [[
 SECTIONS {
   . = 0;
   .variables (NOLOAD) : { minibun_data = .; *(.bss .bss.* COMMON) }
-  ASSERT(SIZEOF(.variables) <= 0x20000, "kDataSize in src/patcher/elf.cpp is too small")
-  . = 0x20000;
+  ASSERT(SIZEOF(.variables) <= 0x40000, "kDataSize in src/patcher/elf.cpp is too small")
+  . = 0x40000;
   .image : { *(.head) *(.text .text.*) *(.rodata .rodata.*) minibun_image_end = .; }
   .initialized : { *(.data .data.* .got .got.plt) }
   ASSERT(SIZEOF(.initialized) == 0, "variables must start as zeros, and contain no addresses")
