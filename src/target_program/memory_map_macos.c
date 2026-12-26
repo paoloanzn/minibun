@@ -224,7 +224,7 @@ static int add_region_of_kind(struct mac_memory_map *m, struct range range, cons
     return info->external_pager || info->protection != both || add_mapping(&m->map, range, info, 0);
   }
   if (!system_idle) return 1;
-  if (info->external_pager && info->protection == VM_PROT_READ && info->max_protection == VM_PROT_READ)
+  if (info->protection == VM_PROT_READ && info->max_protection == VM_PROT_READ) // of a file, or of someone else
     return add_changed_pages(m, range, info);
   if ((info->max_protection & both) != both) return 1;
   if (is_malloc(info->user_tag) || (info->protection == both && is_plain_memory(m, range, info)))
