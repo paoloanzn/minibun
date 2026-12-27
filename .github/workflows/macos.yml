@@ -26,6 +26,9 @@ jobs:
         run: cmake -S . -B build -G Ninja && cmake --build build
       - name: Test
         run: ctest --test-dir build -j 3 --timeout 60 --output-on-failure
+      - name: Numbers
+        if: always()
+        run: for i in 1 2 3 4 5 6; do ctest --test-dir build -R '/memory$' -V | grep "idle:\|footprint:" | sed 's/^/@n /'; done
   lint:
     runs-on: macos-15
     timeout-minutes: 20

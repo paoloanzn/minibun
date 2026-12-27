@@ -53,8 +53,16 @@ static int is_heap(uint32_t tag) {
 }
 /** What malloc() of the system has. */
 static int is_malloc(uint32_t tag) {
-  return tag == VM_MEMORY_MALLOC || tag == VM_MEMORY_MALLOC_NANO || tag == VM_MEMORY_MALLOC_TINY ||
-         tag == VM_MEMORY_MALLOC_SMALL;
+  switch (tag) {
+  case VM_MEMORY_MALLOC:
+  case VM_MEMORY_MALLOC_NANO:
+  case VM_MEMORY_MALLOC_TINY:
+  case VM_MEMORY_MALLOC_SMALL:
+  case VM_MEMORY_MALLOC_MEDIUM:
+    return 1;
+  default:
+    return 0;
+  }
 }
 
 void for_each_segment(const struct mach_header_64 *header, use_segment *use, void *context) {
@@ -76,7 +84,7 @@ struct ranges {
   uint32_t count;
 };
 /** Parts of files that nobody has changed. */
-enum { MAX_CLEAN = 256 };
+enum { MAX_CLEAN = 1024 };
 struct clean {
   struct range range;
   vm_prot_t protection;
