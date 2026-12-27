@@ -58,8 +58,16 @@ static int is_heap(uint32_t tag) {
 }
 /** What malloc() of the system has. */
 static int is_malloc(uint32_t tag) {
-  return tag == VM_MEMORY_MALLOC || tag == VM_MEMORY_MALLOC_NANO || tag == VM_MEMORY_MALLOC_TINY ||
-         tag == VM_MEMORY_MALLOC_SMALL;
+  switch (tag) {
+  case VM_MEMORY_MALLOC:
+  case VM_MEMORY_MALLOC_NANO:
+  case VM_MEMORY_MALLOC_TINY:
+  case VM_MEMORY_MALLOC_SMALL:
+  case VM_MEMORY_MALLOC_MEDIUM:
+    return 1;
+  default:
+    return 0;
+  }
 }
 
 void for_each_segment(const struct mach_header_64 *header, use_segment *use, void *context) {
@@ -81,7 +89,7 @@ struct ranges {
   uint32_t count;
 };
 /** Parts of files that nobody has changed. */
-enum { MAX_CLEAN = 256 };
+enum { MAX_CLEAN = 1024 };
 struct clean {
   struct range range;
   vm_prot_t protection;
@@ -272,7 +280,7 @@ static int add_region_of_kind(struct mac_memory_map *m, struct range range, cons
     return info->external_pager || info->protection != both || add_mapping(&m->map, range, info, 0);
   }
   if (!system_idle) return 1;
-  if (info->max_protection == VM_PROT_READ && is_from_elsewhere(info))
+  if (!(info->max_protection & VM_PROT_WRITE) && is_from_elsewhere(info))
     return add_pages(m, range, info, CAN_BE_READ_AGAIN);
   if (is_of_system(info)) return add_shared(m, range, info);
   if ((info->max_protection & both) != both) return 1;
