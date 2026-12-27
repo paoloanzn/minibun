@@ -174,52 +174,6 @@ void drop_clean_pages(const struct memory_map *map) {
     protect(c->range.start, size, (uint32_t)c->protection);
   }
 }
-#ifdef TRACE
-static uint64_t probe_resident(void) {
-  task_vm_info_data_t info = {0};
-  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-  task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
-  return info.resident_size;
-}
-void probe_regions(const struct memory_map *);
-void probe_regions(const struct memory_map *map) {
-  static int calls;
-  const struct mac_memory_map *m = (const struct mac_memory_map *)map;
-  region_info info;
-  mach_vm_size_t size = 0;
-  if (++calls != 18) return;
-  drop_code();
-  LOG("@q", "all", 0, 0, probe_resident() >> 10, 0, 0);
-  for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
-    const struct range r = {at, at + size};
-    if (info.is_submap || !info.protection) continue;
-    uint64_t here = (uint64_t)&info;
-    if ((here >= r.start && here < r.end) || ((uint64_t)map >= r.start && (uint64_t)map < r.end) ||
-        is_part_of(&m->needed, r) || (r.start < (uint64_t)minibun_image_end && r.end > (uint64_t)minibun_image)) {
-      LOG("@q", "skipped", at, info.user_tag, size >> 10, info.protection, info.max_protection);
-      continue;
-    }
-    uint64_t before = probe_resident();
-    if (mach_vm_protect(mach_task_self(), at, size, FALSE, VM_PROT_NONE)) {
-      LOG("@q", "refused", at, info.user_tag, size >> 10, info.protection, info.max_protection);
-      continue;
-    }
-    if (mach_vm_protect(mach_task_self(), at, size, FALSE, info.protection))
-      LOG("@q", "broken", at, info.user_tag, size >> 10, info.protection, info.max_protection);
-    uint64_t after = probe_resident();
-    if (after < before) {
-      uint64_t clean = 0;
-      for (uint32_t i = 0; i < m->clean_count; i++) {
-        const struct range *c = &m->clean[i].range;
-        if (c->start < r.end && r.start < c->end) clean += min(c->end, r.end) - max(c->start, r.start);
-      }
-      LOG("@q", info.external_pager ? "file" : "anonymous", at, (uint64_t)info.user_tag << 32 | clean >> 10,
-          (before - after) >> 10, size >> 10, is_part_of(&m->variables, r));
-    }
-  }
-  LOG("@q", "end", 0, 0, probe_resident() >> 10, 0, 0);
-}
-#endif
 /** What to do with pages. */
 enum fate { STAYS, CAN_BE_READ_AGAIN, CAN_BE_EVICTED };
 static int add_pages(struct mac_memory_map *m, struct range part, const region_info *info, enum fate fate) {
@@ -237,13 +191,14 @@ static enum fate fate_of(const struct mac_memory_map *m, uint64_t page, uint64_t
   if (!(state & PAGE_PRIVATE)) return CAN_BE_READ_AGAIN;
   return is_part_of(&m->special, range) ? STAYS : CAN_BE_EVICTED;
 }
-static int add_part(struct mac_memory_map *m, struct range all, const region_info *info) {
+static int add_part(struct mac_memory_map *m, struct range all, const region_info *info, int listed) {
   struct range part = {all.start, all.start};
   enum fate fate = STAYS; // of the part
   for (uint64_t at = all.start; at < all.end; at += PAGE) {
     uint64_t index = (at - all.start) / PAGE % PAGE_WINDOW;
     if (!index && !read_pages(&m->map, at, min((all.end - at) / PAGE, PAGE_WINDOW))) return 0;
-    enum fate now = fate_of(m, at, m->map.pages[index]);
+    enum fate now = m->map.pages[index] & PAGE_PRIVATE ? STAYS : CAN_BE_READ_AGAIN;
+    if (listed) now = fate_of(m, at, m->map.pages[index]);
     if (now == fate) continue;
     part.end = at;
     if (!add_pages(m, part, info, fate)) return 0;
@@ -253,16 +208,20 @@ static int add_part(struct mac_memory_map *m, struct range all, const region_inf
   part.end = all.end;
   return add_pages(m, part, info, fate);
 }
+/** What is between the variables that we know of belongs to others, unless it is as it is in the file. */
+static int add_gap(struct mac_memory_map *m, struct range gap, const region_info *info) {
+  return gap.start >= gap.end || !info->external_pager || add_part(m, gap, info, 0);
+}
 /** What the region has of the program's and the libraries' variables. */
 static int add_variables(struct mac_memory_map *m, struct range region, const region_info *info) {
   uint64_t done = region.start; // segments of libraries share pages
   for (uint32_t i = 0; i < m->variables.count; i++) {
     const struct range part = {max(m->variables.list[i].start, done), min(m->variables.list[i].end, region.end)};
     if (part.start >= part.end) continue;
-    if (!add_part(m, part, info)) return 0;
+    if (!add_gap(m, (struct range){done, part.start}, info) || !add_part(m, part, info, 1)) return 0;
     done = part.end;
   }
-  return 1;
+  return add_gap(m, (struct range){done, region.end}, info);
 }
 /** What the program has from mmap(). */
 static int is_plain_memory(const struct mac_memory_map *m, struct range range, const region_info *info) {
