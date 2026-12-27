@@ -16,6 +16,8 @@ void resume_threads(void);
 #ifdef __APPLE__
 /** Whether the system had threads ready to run code of its own, when we stopped them last. */
 int has_idle_workers(void);
+/** Whether stacks of threads that wait can be evicted. */
+int can_evict_stacks(void);
 #endif
 /** System calls work as usual again. */
 void release_threads(void);

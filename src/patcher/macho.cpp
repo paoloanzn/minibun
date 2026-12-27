@@ -485,7 +485,7 @@ constexpr std::string_view kHarmless =
     "pthread_setcancelstate pthread_setspecific pthread_threadid_np qsort raise rand realloc sched_yield "
     "semaphore_create semaphore_destroy semaphore_signal semaphore_wait setegid setenv seteuid setgid "
     "setjmp setpgid setpriority setregid setreuid setsid setuid setvbuf shutdown sigaddset sigdelset "
-    "sigemptyset sigfillset signal sin sinf sinh sinhf sleep snprintf socket sprintf srand sscanf "
+    "sigemptyset sigfillset sin sinf sinh sinhf sleep snprintf socket sprintf srand sscanf "
     "strcasecmp strcat strchr strcmp strcpy strcspn strdup strlen strncasecmp strncmp strncpy strndup "
     "strnlen strpbrk strrchr strspn strstr strtod strtof strtol strtold strtoll strtoul strtoull "
     "sys_icache_invalidate tan tanf tanh tanhf task_info tcgetpgrp tcsetpgrp thread_get_state thread_info "

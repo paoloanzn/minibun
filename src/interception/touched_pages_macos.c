@@ -49,12 +49,14 @@ struct state_answer {
 #pragma pack(pop)
 
 static mach_port_t faults, server;
+static uint64_t server_stack;
 static struct {
   mach_port_t port, answers;
   thread_state_flavor_t flavor;
 } program_handler; // the program's own
 
 int is_our_thread(uint32_t thread) { return thread == server; }
+uint64_t our_stack(void) { return server_stack; }
 
 kern_return_t our_thread_set_exception_ports(thread_act_t thread, exception_mask_t mask, mach_port_t port,
                                              exception_behavior_t behavior, thread_state_flavor_t flavor) {
@@ -153,6 +155,7 @@ void catch_touched_pages(void) {
   pthread_attr_destroy(&attributes);
   if (!failed) {
     server = pthread_mach_thread_np(thread);
+    server_stack = (uint64_t)thread; // the system keeps that at the top
     failed =
         task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS, faults,
                                  (exception_behavior_t)(EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES), THREAD_STATE_NONE);

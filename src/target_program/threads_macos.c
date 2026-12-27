@@ -6,6 +6,7 @@
 #include "memory_map.h"
 #include "threads.h"
 
+#include <crt_externs.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
@@ -45,6 +46,7 @@ void sleep_ns(uint64_t duration) {
 // ---------------------------------------------------------------- looking at them
 
 static uint32_t idle_workers; // threads that the system keeps ready to run code of its own
+static int signals_handled = 1;
 
 /** The mapping that contains an address. Returns 0 if there is none. */
 static int find_mapping(uint64_t address, struct range *found, struct vm_region_submap_short_info_64 *info) {
@@ -79,6 +81,11 @@ static void discard_dead_stack(struct memory_map *map, uint64_t stack_pointer) {
     end = start;
   }
 }
+static void pin_stack(struct memory_map *map, uint64_t address) {
+  struct range stack;
+  struct vm_region_submap_short_info_64 info;
+  if (find_mapping(address, &stack, &info)) pin(map, stack.start, stack.end);
+}
 /** Whether a stopped thread can go on while memory is evicted. In the program itself, it can: accesses to memory are
  *  caught, and so are calls of system functions. But inside of such a function, it may be about to make a system call.
  */
@@ -87,18 +94,24 @@ static int check_thread(struct memory_map *map, thread_t thread) {
   mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
   if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, &count)) return 0;
   uint64_t instruction = (uint64_t)arm_thread_state64_get_pc(state);
+  uint64_t stack_pointer = (uint64_t)arm_thread_state64_get_sp(state);
   // New ones, and those of the system that wait for work, haven't run anything yet.
   if (!arm_thread_state64_get_fp(state) && !arm_thread_state64_get_lr(state)) {
     idle_workers++;
+    pin_stack(map, stack_pointer);
     return 1;
   }
+  const int call = (int)state.__x[16];
+  int waits = is_after_system_call(instruction);
+  if (!waits || uses_hidden_memory(call)) pin_stack(map, stack_pointer);
+  if (!waits) return is_in_program(instruction);
   struct range used[MAX_POINTERS];
-  if (!is_after_system_call(instruction)) return is_in_program(instruction);
-  if (!find_accesses((int)state.__x[16], state.__x, used)) return 0;
+  // Once it has our lock, nobody could put back its stack.
+  if (state.__x[1] == (uint64_t)&frozen_memory()->lock || !find_accesses(call, state.__x, used)) return 0;
   for (uint32_t i = 0; i < MAX_POINTERS; i++) {
     pin(map, used[i].start, used[i].end);
   }
-  discard_dead_stack(map, (uint64_t)arm_thread_state64_get_sp(state));
+  discard_dead_stack(map, stack_pointer);
   return 1;
 }
 struct thread_list {
@@ -159,15 +172,24 @@ void resume_threads(void) {
   release_list(&paused);
 }
 int has_idle_workers(void) { return idle_workers != 0; }
+int can_evict_stacks(void) { return !signals_handled; }
 int stop_threads(struct memory_map *map, uint32_t freeze_number) {
   (void)freeze_number;
   if (!survey_threads(map)) return 0;
+  signals_handled = handles_signals();
   drop_clean_pages(map);
   resume_threads();
   return 1;
 }
 /** The system calls of the threads are pinned already. */
 static int pin_more(struct memory_map *map) {
+  static uint64_t arguments; // of the program, for tools that show them
+  if (!arguments) arguments = (uint64_t)*_NSGetArgv();
+  struct range stack;
+  struct vm_region_submap_short_info_64 info;
+  if (find_mapping(arguments, &stack, &info)) pin(map, arguments, stack.end);
+  pin_stack(map, (uint64_t)&stack);
+  pin_stack(map, our_stack());
   pin_signal_stacks(map);
   return map->pin_count < MAX_PINS;
 }

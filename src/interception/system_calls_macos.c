@@ -102,7 +102,6 @@ static const struct call {
     {"__getdirentries64", 0, {{1, 2, 1}, {3, NONE, 8}}},
     {"tcgetattr", 0, {{1, NONE, 72}}},
     {"tcsetattr", 0, {{2, NONE, 72}}},
-    {"sigaction", 0, {{1, NONE, 16}, {2, NONE, 16}}},
     {"sigprocmask", 0, {{1, NONE, 4}, {2, NONE, 4}}},
     {"pthread_sigmask", 0, {{1, NONE, 4}, {2, NONE, 4}}},
     {"getattrlist", 0, {{0, NONE, TEXT}, {1, NONE, 24}, {2, 3, 1}}},
@@ -237,6 +236,8 @@ static const char others[][LONG_NAME] = {
     "setrlimit",
     "shm_open",
     "shm_unlink",
+    "sigaction",
+    "signal",
     "sigwait",
     "statfs",
     "statvfs",
@@ -381,6 +382,9 @@ static int uses_no_memory(int call) {
   default:
     return 0;
   }
+}
+int uses_hidden_memory(int call) {
+  return call == SYS_workq_kernreturn || call == SYS_kevent_qos || call == SYS_kevent_id;
 }
 int is_after_system_call(uint64_t instruction) {
   const uint32_t supervisor_call = 0xd4001001; // svc #0x80
@@ -604,6 +608,17 @@ void pin_signal_stacks(struct memory_map *map) {
   for (uint32_t i = 0; i < signal_stack_count && i < MAX_SIGNAL_STACKS; i++) {
     if (mapping_at(map, signal_stacks[i].start)) pin(map, signal_stacks[i].start, signal_stacks[i].end);
   }
+}
+extern int kernel_sigaction(int number, const void *action, struct sigaction *old) __asm("___sigaction");
+int handles_signals(void) {
+  const uint32_t crashes = 1U << SIGILL | 1U << SIGTRAP | 1U << SIGABRT | 1U << SIGEMT | 1U << SIGFPE | 1U << SIGBUS |
+                           1U << SIGSEGV | 1U << SIGSYS;
+  for (int i = 1; i < NSIG; i++) {
+    struct sigaction action;
+    if ((crashes >> i & 1) || kernel_sigaction(i, 0, &action)) continue;
+    if (action.sa_handler != SIG_DFL && action.sa_handler != SIG_IGN) return 1;
+  }
+  return 0;
 }
 static int our_sigaltstack(const stack_t *restrict stack, stack_t *restrict old) {
   begin_unknown_call();

@@ -10,6 +10,8 @@ void catch_touched_pages(void);
 #ifdef __APPLE__
 /** Whether it is the thread that puts pages back there. */
 int is_our_thread(uint32_t thread);
+/** An address in its stack. */
+uint64_t our_stack(void);
 /** For the program to call instead: it wants to know about some accesses too, but we have to look first. */
 kern_return_t our_thread_set_exception_ports(thread_act_t thread, exception_mask_t mask, mach_port_t port,
                                              exception_behavior_t behavior, thread_state_flavor_t flavor);

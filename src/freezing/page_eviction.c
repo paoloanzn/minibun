@@ -308,7 +308,10 @@ static uint64_t evict_batch(struct frozen_memory *f, struct pass *p, const struc
   struct mapping part = *m;
   part.start = start + batch.start * PAGE;
   part.end = start + batch.end * PAGE;
-  if (p->again && is_evicted(f, part.start)) discard(part.start, part.end - part.start);
+  int evicted = p->again && is_evicted(f, part.start);
+  // Libraries of the system may have unmapped evicted pages, and something else is there now.
+  if (evicted && m->system) forget_range(f, part.start, part.end - part.start);
+  if (evicted && !m->system) discard(part.start, part.end - part.start);
   else evict_range(f, p, part);
   return part.end;
 }

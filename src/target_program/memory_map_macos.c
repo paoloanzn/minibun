@@ -274,6 +274,7 @@ static int add_system_region(struct mac_memory_map *m, struct range range, const
     return add_pages(m, range, info, CAN_BE_READ_AGAIN);
   if (is_of_system(info)) return add_shared(m, range, info);
   if (!(info->max_protection & VM_PROT_WRITE)) return 1;
+  if (info->user_tag == VM_MEMORY_STACK) return !can_evict_stacks() || add_mapping(&m->map, range, info, 1);
   if (is_malloc(info->user_tag) || is_plain_memory(m, range, info)) return add_mapping(&m->map, range, info, 1);
   return add_variables(m, range, info);
 }
