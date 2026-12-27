@@ -139,7 +139,8 @@ public:
     mach_timebase_info_data_t tick;
     mach_timebase_info(&tick);
     const rusage_info_v4 used = usage();
-    return static_cast<double>(used.ri_user_time + used.ri_system_time) * tick.numer / tick.denom / 1e9;
+    constexpr double kNanoseconds = 1e9;
+    return static_cast<double>(used.ri_user_time + used.ri_system_time) * tick.numer / tick.denom / kNanoseconds;
   }
 #else
   /** What /proc/<id>/status calls VmRSS is only an estimate. This counts. */
