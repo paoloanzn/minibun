@@ -26,7 +26,7 @@ enum {
   TICK_TOUCHED_US = 5000,  // unless it does something
   QUIET_US = 250000,       // freeze when the program used less than one part in QUIET_SHARE of this time
   QUIET_SHARE = 50,
-  CREDIT_SHARE = 20,                   // but spend at most one part in this many of the time on saving memory
+  CREDIT_SHARE = 20,                   // but spend at most one part in this many of the time on it, and on upkeep
   MAX_CREDIT_US = 100000,              // which can be saved up
   REFREEZE_PAGES = 16 / (PAGE / 4096), // evict what has come back when it is more than this
   REFREEZE_US = 20000,                 // but not more often than this
@@ -51,7 +51,8 @@ struct detector {
   uint64_t tick_us, last_cpu, last_time;
   uint64_t quiet_since, quiet_cpu; // CPU time used when the quiet spell started
   uint64_t code_floor;             // resident file pages after the last trim
-  long credit_ns;                  // CPU time that may be spent on saving memory
+  long credit_ns;                  // CPU time that may be spent on freezing
+  long upkeep_ns;                  // and on keeping it that way. One freeze can use up the other for seconds.
   int was_frozen;
   uint64_t last_freeze;
   uint64_t awake_cpu; // CPU time used when the program last woke up
@@ -64,7 +65,7 @@ static void trim_code(struct detector *d, uint64_t growth) {
   if (file < d->code_floor) d->code_floor = file;
   if (file <= d->code_floor + growth) return;
   drop_code();
-  d->credit_ns -= (long)((file - d->code_floor) * CODE_PAGE_NS);
+  d->upkeep_ns -= (long)((file - d->code_floor) * CODE_PAGE_NS);
   resident_pages(&all, &d->code_floor);
 }
 static void start_quiet(struct detector *d, uint64_t now) {
@@ -88,7 +89,7 @@ static void freeze_again(struct detector *d) {
   uint64_t before = cpu_ns();
   freeze();
   drop_code(); // it costs little on top
-  d->credit_ns -= (long)(cpu_ns() - before);
+  d->upkeep_ns -= (long)(cpu_ns() - before);
   d->last_freeze = now_ns();
 }
 /** What to do once the program has woken up. */
@@ -116,14 +117,17 @@ static uint64_t patience_ns(void) {
 /** Saves memory where it is worth it. */
 static void save_memory(struct frozen_memory *f, struct detector *d, uint64_t now, int busy) {
   int frozen = d->was_frozen;
-  int affordable = d->credit_ns > 0;
+  int affordable = d->upkeep_ns > 0;
   // Few pages of code come in while it is frozen or does little, so there it costs next to nothing.
   if (frozen || affordable || !busy) trim_code(d, busy ? CODE_GROWTH_PAGES : CODE_IDLE_PAGES);
-  if (!affordable || f->hopeless) return;
-  if (frozen && !busy && came_back(f, d, now)) freeze_again(d);
-  if (!frozen && now - d->quiet_since > patience_ns()) go_to_sleep(d, now);
+  if (f->hopeless) return;
+  if (frozen && affordable && !busy && came_back(f, d, now)) freeze_again(d);
+  if (!frozen && d->credit_ns > 0 && now - d->quiet_since > patience_ns()) go_to_sleep(d, now);
 }
-static long min_signed(long a, long b) { return a < b ? a : b; }
+static long add_credit(long credit, uint64_t passed) {
+  credit += (long)(passed / CREDIT_SHARE);
+  return credit < (long)(MAX_CREDIT_US * US) ? credit : (long)(MAX_CREDIT_US * US);
+}
 static void tick(struct frozen_memory *f, struct detector *d) {
   uint64_t now = now_ns();
   uint64_t cpu = cpu_ns();
@@ -132,7 +136,8 @@ static void tick(struct frozen_memory *f, struct detector *d) {
   __atomic_store_n(&f->spent_ns, 0, __ATOMIC_RELAXED);
   if (!__atomic_load_n(&f->frozen, __ATOMIC_ACQUIRE)) after_waking(f, d, now, cpu);
   if (cpu - d->quiet_cpu > max(QUIET_US * US, now - d->quiet_since) / QUIET_SHARE) start_quiet(d, now);
-  d->credit_ns = min_signed(d->credit_ns + (long)(passed / CREDIT_SHARE), (long)(MAX_CREDIT_US * US));
+  d->credit_ns = add_credit(d->credit_ns, passed);
+  d->upkeep_ns = add_credit(d->upkeep_ns, passed);
   d->tick_us = busy ? TICK_BUSY_US : min(d->tick_us * 2, d->was_frozen ? TICK_FROZEN_US : TICK_IDLE_US);
   d->last_cpu = cpu;
   d->last_time = now;
@@ -152,7 +157,7 @@ noreturn void detect_idle(void) {
   struct detector d = {.tick_us = TICK_BUSY_US, .last_cpu = cpu_ns(), .last_time = now_ns()};
   f->tolerable = REFREEZE_PAGES;
   start_quiet(&d, d.last_time);
-  d.credit_ns = (long)(MAX_CREDIT_US * US);
+  d.credit_ns = d.upkeep_ns = (long)(MAX_CREDIT_US * US);
   for (;;) {
     wait_for_tick(f, &d);
     tick(f, &d);
