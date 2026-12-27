@@ -1,5 +1,4 @@
 #include "../compression/page_codec.h"
-#include "../freezing/page_restoring.h"
 #include "../startup/entry_point.h"
 #include "memory_map.h"
 #include "threads.h"
@@ -180,9 +179,10 @@ static int add_pages(struct mac_memory_map *m, struct range part, const region_i
   }
   return 1;
 }
-/** Most of the variables are still as they are in the file. */
-static enum fate fate_of(const struct mac_memory_map *m, uint64_t page, uint64_t state) {
+/** Most of the variables are still as they are in the file. What isn't `listed` as variables belongs to others. */
+static enum fate fate_of(const struct mac_memory_map *m, uint64_t page, uint64_t state, int listed) {
   const struct range range = {page, page + PAGE};
+  if (!listed) return state & PAGE_PRIVATE ? STAYS : CAN_BE_READ_AGAIN;
   if (is_part_of(&m->needed, range)) return STAYS;
   if (!(state & PAGE_PRIVATE)) return CAN_BE_READ_AGAIN;
   return is_part_of(&m->special, range) ? STAYS : CAN_BE_EVICTED;
@@ -193,8 +193,7 @@ static int add_part(struct mac_memory_map *m, struct range all, const region_inf
   for (uint64_t at = all.start; at < all.end; at += PAGE) {
     uint64_t index = (at - all.start) / PAGE % PAGE_WINDOW;
     if (!index && !read_pages(&m->map, at, min((all.end - at) / PAGE, PAGE_WINDOW))) return 0;
-    enum fate now = m->map.pages[index] & PAGE_PRIVATE ? STAYS : CAN_BE_READ_AGAIN;
-    if (listed) now = fate_of(m, at, m->map.pages[index]);
+    enum fate now = fate_of(m, at, m->map.pages[index], listed);
     if (now == fate) continue;
     part.end = at;
     if (!add_pages(m, part, info, fate)) return 0;
@@ -236,7 +235,7 @@ static int add_variables(struct mac_memory_map *m, struct range region, const re
 static int is_plain_memory(const struct mac_memory_map *m, struct range range, const region_info *info) {
   const struct range program = {(uint64_t)program_header(), (uint64_t)minibun_image_end};
   int is_private = info->share_mode == SM_PRIVATE || info->share_mode == SM_PRIVATE_ALIASED;
-  return !info->user_tag && !info->external_pager && is_private &&
+  return !info->user_tag && !info->external_pager && is_private && (info->protection & VM_PROT_WRITE) &&
          (range.start >= program.end || range.end <= program.start) && !is_part_of(&m->variables, range);
 }
 /** Whether the pages belong to a file or to another program. */
@@ -261,20 +260,22 @@ static int add_shared(struct mac_memory_map *m, struct range range, const region
   }
   return add_pages(m, (struct range){start, range.end}, info, CAN_BE_READ_AGAIN);
 }
-static int add_region_of_kind(struct mac_memory_map *m, struct range range, const region_info *info, int system_idle) {
-  const vm_prot_t both = VM_PROT_READ | VM_PROT_WRITE;
-  if (info->is_submap || info->user_wired_count || !info->protection || (info->protection & VM_PROT_EXECUTE)) return 1;
-  if (is_heap(info->user_tag)) {
-    return info->external_pager || info->protection != both || add_mapping(&m->map, range, info, 0);
-  }
-  if (!system_idle) return 1;
+/** What the libraries of the system use, and what can be read again. */
+static int add_system_region(struct mac_memory_map *m, struct range range, const region_info *info) {
   if (info->max_protection == VM_PROT_READ && is_from_elsewhere(info))
     return add_pages(m, range, info, CAN_BE_READ_AGAIN);
   if (is_of_system(info)) return add_shared(m, range, info);
-  if ((info->max_protection & both) != both) return 1;
-  if (is_malloc(info->user_tag) || (info->protection == both && is_plain_memory(m, range, info)))
-    return add_mapping(&m->map, range, info, 1);
+  if (!(info->max_protection & VM_PROT_WRITE)) return 1;
+  if (is_malloc(info->user_tag) || is_plain_memory(m, range, info)) return add_mapping(&m->map, range, info, 1);
   return add_variables(m, range, info);
+}
+static int add_region(struct mac_memory_map *m, struct range range, const region_info *info, int system_idle) {
+  if (info->is_submap || info->user_wired_count || !info->protection || (info->protection & VM_PROT_EXECUTE)) return 1;
+  if (is_heap(info->user_tag)) {
+    return info->external_pager || info->protection != (VM_PROT_READ | VM_PROT_WRITE) ||
+           add_mapping(&m->map, range, info, 0);
+  }
+  return !system_idle || add_system_region(m, range, info);
 }
 int read_mappings(struct memory_map *map) {
   struct mac_memory_map *m = (struct mac_memory_map *)map;
@@ -284,7 +285,7 @@ int read_mappings(struct memory_map *map) {
   map->mapping_count = m->clean_count = m->needed.count = m->special.count = m->variables.count = 0;
   if (system_idle && !find_variables(m)) system_idle = 0;
   for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
-    if (!add_region_of_kind(m, (struct range){at, at + size}, &info, system_idle)) return 0;
+    if (!add_region(m, (struct range){at, at + size}, &info, system_idle)) return 0;
   }
   return 1;
 }
