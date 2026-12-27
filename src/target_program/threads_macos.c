@@ -38,7 +38,7 @@ void wait_for_change(const int *value, int expected, uint64_t at_most_ns) {
   ulock_wait(COMPARE_AND_WAIT, value, (uint32_t)expected, (uint32_t)max(at_most_ns / US, 1)); // 0 would mean forever
 }
 void sleep_ns(uint64_t duration) {
-  static const int never = 0;
+  const int never = 0; // on the stack, because the kernel doesn't wait on a page that it would have to read first
   wait_for_change(&never, 0, duration);
 }
 
