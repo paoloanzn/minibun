@@ -14,6 +14,11 @@
 enum {
   BATCH_PAGES = 32 / (PAGE / 4096), // evict this many at once. The program may have to wait for one batch.
   SMALL_WINDOW = 128,               // address range to look at once, in pages, where there is something
+#ifndef MINIBUN_EAGER
+  GROWTH_PAGES = 8 / (PAGE / 4096), // look for new pages when there are more than this
+#else
+  GROWTH_PAGES = 0,
+#endif
 };
 
 /** One pass over the program's memory. */
@@ -21,6 +26,7 @@ struct pass {
   struct memory_map *map;
   void *packer;
   int again;       // everything is evicted already, but some pages have come back
+  int everywhere;  // and there are new ones
   uint64_t window; // how much of the address space to look at next, in pages
 };
 static struct memory_map *map_in_use; // while a freeze is in progress
@@ -221,17 +227,30 @@ static void drop_pages(const uint64_t *pages, uint64_t start, uint64_t count) {
     if (i > first) discard(start + first * PAGE, (i - first) * PAGE);
   }
 }
-/** Adds an address range to the evicted ones. Returns 0 if there is no room. */
-static int add_region(struct frozen_memory *f, struct mapping part) {
-  if (f->region_count) {
-    struct mapping *last = &f->regions[f->region_count - 1];
-    if (last->end == part.start && last->protection == part.protection && last->system == part.system) {
-      last->end = part.end;
-      return 1;
-    }
+static int insert_region(struct frozen_memory *f, uint64_t index, struct mapping part) {
+  struct mapping *before = index ? &f->regions[index - 1] : 0;
+  if (before && before->end == part.start && before->protection == part.protection && before->system == part.system) {
+    before->end = part.end;
+    return 1;
   }
   if (f->region_count == MAX_REGIONS) return 0;
-  f->regions[f->region_count++] = part;
+  memmove(&f->regions[index + 1], &f->regions[index], (f->region_count - index) * sizeof *f->regions);
+  f->regions[index] = part;
+  f->region_count++;
+  return 1;
+}
+/** Adds an address range to the evicted ones, as far as it isn't there yet. Returns 0 if there is no room. */
+static int add_region(struct frozen_memory *f, struct mapping part) {
+  const uint64_t end = part.end;
+  while (part.start < end) {
+    uint64_t index = next_region(f, part.start);
+    int is_last = index == f->region_count;
+    uint64_t next_start = is_last ? end : f->regions[index].start;
+    uint64_t next_end = is_last ? end : f->regions[index].end;
+    part.end = min(next_start, end);
+    if (part.start < part.end && !insert_region(f, index, part)) return 0;
+    part.start = next_end;
+  }
   return 1;
 }
 /** Compresses the private pages of a range, as listed in p->map->pages. */
@@ -248,7 +267,7 @@ static void store_range(struct frozen_memory *f, struct pass *p, const struct ma
 /** Evicts the resident pages of a range. */
 static void evict_range(struct frozen_memory *f, struct pass *p, struct mapping part) {
   uint64_t size = part.end - part.start;
-  if (!p->again && !add_region(f, part)) return;
+  if (!add_region(f, part)) return;
   // It is read by no one but us while we have the lock, unless a thread wakes up. Then it can go on reading. When it
   // writes, it gets SIGSEGV and waits for the lock.
   protect(part.start, size, PROT_READ);
@@ -347,18 +366,21 @@ static int evict_all(struct frozen_memory *f, struct pass *p, const struct mappi
 // ---------------------------------------------------------------- freezing
 
 /** Gets ready for a freeze. From here on, `frozen` is set, though nothing is evicted yet. */
-static int begin_freeze(struct frozen_memory *f, const struct pass *p) {
+static int begin_freeze(struct frozen_memory *f) {
   free_archive(&f->previous);
   f->previous = f->archive;
   if (!allocate_archive(&f->archive, max_pages())) return 0;
   f->spent_ns = 0;
   f->number++;
   f->frozen = 1;
+  return 1;
+}
+/** What we need ourselves. */
+static void pin_ours(struct frozen_memory *f, const struct pass *p) {
   pin(p->map, (uint64_t)p->packer, (uint64_t)p->packer + PACKER_SIZE);
   pin(p->map, (uint64_t)f->scratch, (uint64_t)f->scratch + SCRATCH_SIZE);
   pin_archive(p->map, &f->archive);
   pin_archive(p->map, &f->previous);
-  return 1;
 }
 /** Everything before the first page can go. The caller holds the lock, but it is released in between. Returns 0 if the
  *  program isn't as quiet as it seemed. */
@@ -367,14 +389,25 @@ static int prepare_freeze(struct frozen_memory *f, const struct pass *p) {
   if (!p->again) {
     catch_touched_pages(); // each time: the program may have installed handlers since
     catch_system_calls();
-    if (!begin_freeze(f, p)) return 0;
+    if (!begin_freeze(f)) return 0;
     release_lock(&f->lock);
     int ready = stop_threads(p->map, f->number);
     take_lock(&f->lock);
     // The threads may have changed something until they took part.
     if (!ready || !f->frozen || !read_mappings(p->map)) return 0;
   }
+  pin_ours(f, p);
   return pin_threads(p->map, f->number, p->again);
+}
+/** Pages that the program touched for the first time since everything was evicted. The system's memory isn't ours to
+ *  follow: its libraries may have replaced some of it. */
+static int evict_new(struct frozen_memory *f, struct pass *p) {
+  uint32_t kept = 0;
+  for (uint32_t i = 0; i < p->map->mapping_count; i++) {
+    if (!p->map->mappings[i].system) p->map->mappings[kept++] = p->map->mappings[i];
+  }
+  p->map->mapping_count = kept;
+  return evict_all(f, p, p->map->mappings, kept);
 }
 static int run_pass(struct frozen_memory *f, struct pass *p) {
   take_lock(&f->lock);
@@ -388,6 +421,7 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   release_lock(&f->lock);
   if (done && p->again) done = evict_all(f, p, f->regions, f->region_count);
   else if (done) done = evict_all(f, p, p->map->mappings, p->map->mapping_count);
+  if (done && p->again && p->everywhere) done = evict_new(f, p);
   take_lock(&f->lock);
   map_in_use = 0;
   if (!done) { // they are still there
@@ -400,8 +434,20 @@ static int run_pass(struct frozen_memory *f, struct pass *p) {
   release_lock(&f->lock);
   return done;
 }
+/** Finding new pages takes a while, so it is only done when there is more memory in use than after the last time. */
+static uint64_t least_pages;
+static int has_grown(const struct pass *p) {
+  uint64_t all = 0;
+  uint64_t file = 0;
+  resident_pages(&all, &file);
+  uint64_t now = all - min(file, all);
+  if (!p->again || p->everywhere || now < least_pages) least_pages = now;
+  return now > least_pages + GROWTH_PAGES;
+}
 int freeze(void) {
-  struct pass p = {.map = open_memory_map(), .packer = allocate(PACKER_SIZE), .window = PAGE_WINDOW};
+  static int grown;
+  struct pass p = {
+      .map = open_memory_map(), .packer = allocate(PACKER_SIZE), .everywhere = grown, .window = PAGE_WINDOW};
   int done = 0;
   if (p.map && p.packer) {
     prepare_packer(p.packer);
@@ -409,5 +455,6 @@ int freeze(void) {
   }
   if (p.packer) release(p.packer, PACKER_SIZE);
   if (p.map) close_memory_map(p.map);
+  if (done) grown = has_grown(&p);
   return done;
 }

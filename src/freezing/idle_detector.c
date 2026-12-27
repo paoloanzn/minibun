@@ -88,12 +88,13 @@ static void go_to_sleep(struct frozen_memory *f, struct detector *d, uint64_t no
   d->code_floor = 0;
   trim_code(d, 0);
 }
+/** If the program is in the middle of something, the next look at it is a new chance. */
 static void freeze_again(struct detector *d) {
   uint64_t before = cpu_ns();
-  freeze();
+  int done = freeze();
   drop_code(); // it costs little on top
   d->upkeep_ns -= (long)(cpu_ns() - before);
-  d->last_freeze = now_ns();
+  if (done) d->last_freeze = now_ns();
 }
 /** What to do once the program has woken up. */
 static void after_waking(struct frozen_memory *f, struct detector *d, uint64_t now, uint64_t cpu) {
@@ -122,7 +123,7 @@ static void save_memory(struct frozen_memory *f, struct detector *d, uint64_t no
   int frozen = d->was_frozen;
   int affordable = d->upkeep_ns > 0;
   // Few pages of code come in while it is frozen or does little, so there it costs next to nothing.
-  if (frozen || affordable || !busy) trim_code(d, busy ? CODE_GROWTH_PAGES : CODE_IDLE_PAGES);
+  if (frozen || affordable || !busy) trim_code(d, busy && !frozen ? CODE_GROWTH_PAGES : CODE_IDLE_PAGES);
   if (f->hopeless) return;
   if (frozen && affordable && !busy && came_back(f, d, now)) freeze_again(d);
   if (!frozen && d->credit_ns > 0 && now - d->quiet_since > patience_ns()) go_to_sleep(f, d, now);
@@ -142,9 +143,9 @@ static void tick(struct frozen_memory *f, struct detector *d) {
   d->credit_ns = add_credit(d->credit_ns, passed);
   d->upkeep_ns = add_credit(d->upkeep_ns, passed);
   d->tick_us = busy ? TICK_BUSY_US : min(d->tick_us * 2, d->was_frozen ? TICK_FROZEN_US : TICK_IDLE_US);
-  d->last_cpu = cpu;
   d->last_time = now;
   save_memory(f, d, now, busy);
+  d->last_cpu = cpu_ns(); // what we used ourselves doesn't make the program busy
 }
 /** While it is frozen, there is nothing to do until the program touches something. */
 static void wait_for_tick(struct frozen_memory *f, struct detector *d) {

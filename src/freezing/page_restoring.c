@@ -50,8 +50,7 @@ int prepare_frozen_memory(uint64_t seed) {
   return f->scratch != 0;
 }
 
-/** The index of the first region that ends after `address`. */
-static uint64_t next_region(const struct frozen_memory *f, uint64_t address) {
+uint64_t next_region(const struct frozen_memory *f, uint64_t address) {
   uint64_t low = 0;
   uint64_t high = f->region_count;
   while (low < high) {

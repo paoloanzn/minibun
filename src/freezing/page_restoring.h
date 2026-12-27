@@ -59,6 +59,8 @@ int prepare_frozen_memory(uint64_t seed);
 
 // The caller of all of these holds the lock.
 
+/** The index of the first region that ends after `address`. */
+uint64_t next_region(const struct frozen_memory *f, uint64_t address);
 /** Returns 0 if that address isn't evicted. */
 struct mapping *find_region(struct frozen_memory *f, uint64_t address);
 /** Whether any of that is evicted. */
