@@ -29,6 +29,7 @@ enum {
   CREDIT_SHARE = 20,                   // but spend at most one part in this many of the time on it, and on upkeep
   MAX_CREDIT_US = 100000,              // which can be saved up
   REFREEZE_PAGES = 16 / (PAGE / 4096), // evict what has come back when it is more than this
+  REFREEZE_SHARE = 64,                 // and more than one part in this many of all evicted pages
   REFREEZE_US = 20000,                 // but not more often than this
 };
 #else
@@ -43,6 +44,7 @@ enum {
   CREDIT_SHARE = 1,
   MAX_CREDIT_US = 100000000,
   REFREEZE_PAGES = 0,
+  REFREEZE_SHARE = 1 << 30,
   REFREEZE_US = 5000,
 };
 #endif
@@ -72,13 +74,14 @@ static void start_quiet(struct detector *d, uint64_t now) {
   d->quiet_since = now;
   d->quiet_cpu = cpu_ns();
 }
-static void go_to_sleep(struct detector *d, uint64_t now) {
+static void go_to_sleep(struct frozen_memory *f, struct detector *d, uint64_t now) {
   uint64_t before = cpu_ns();
   find_code();
   int done = freeze();
   d->credit_ns -= (long)(cpu_ns() - before) * 2; // waking costs something too
   start_quiet(d, now);
   if (!done) return;
+  f->tolerable = max(REFREEZE_PAGES, f->archive.count / REFREEZE_SHARE);
   d->was_frozen = 1;
   d->last_freeze = now;
   track_code(1);
@@ -122,7 +125,7 @@ static void save_memory(struct frozen_memory *f, struct detector *d, uint64_t no
   if (frozen || affordable || !busy) trim_code(d, busy ? CODE_GROWTH_PAGES : CODE_IDLE_PAGES);
   if (f->hopeless) return;
   if (frozen && affordable && !busy && came_back(f, d, now)) freeze_again(d);
-  if (!frozen && d->credit_ns > 0 && now - d->quiet_since > patience_ns()) go_to_sleep(d, now);
+  if (!frozen && d->credit_ns > 0 && now - d->quiet_since > patience_ns()) go_to_sleep(f, d, now);
 }
 static long add_credit(long credit, uint64_t passed) {
   credit += (long)(passed / CREDIT_SHARE);
@@ -155,7 +158,6 @@ static void wait_for_tick(struct frozen_memory *f, struct detector *d) {
 noreturn void detect_idle(void) {
   struct frozen_memory *f = frozen_memory();
   struct detector d = {.tick_us = TICK_BUSY_US, .last_cpu = cpu_ns(), .last_time = now_ns()};
-  f->tolerable = REFREEZE_PAGES;
   start_quiet(&d, d.last_time);
   d.credit_ns = d.upkeep_ns = (long)(MAX_CREDIT_US * US);
   for (;;) {

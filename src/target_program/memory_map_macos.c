@@ -97,6 +97,7 @@ struct mac_memory_map {
   struct ranges needed;    // those of our own threads, which can't do without for a moment
   struct clean clean[MAX_CLEAN];
   uint32_t clean_count;
+  int system_idle; // whether private pages that the libraries of the system use can go too
 };
 static const struct dyld_all_image_infos *images;
 static uint32_t first_images;                       // how many there were at the start
@@ -145,17 +146,18 @@ static void find_images(void) {
 }
 /** Returns 0 if we don't know enough. */
 static int find_variables(struct mac_memory_map *m) {
-  if (!kernel_library) return 0;
+  const struct dyld_image_info *list = images ? images->infoArray : 0; // dyld may be about to change it
+  if (!kernel_library || !list || images->infoArrayCount < first_images) return 0;
   for_each_segment((const struct mach_header_64 *)images->dyldImageLoadAddress, add_linker, m);
   for_each_segment(kernel_library, add_needed, m);
   for (uint32_t i = 0; i < first_images; i++)
-    for_each_segment((const struct mach_header_64 *)images->infoArray[i].imageLoadAddress, add_variables_of, m);
+    for_each_segment((const struct mach_header_64 *)list[i].imageLoadAddress, add_variables_of, m);
   return m->variables.count < MAX_RANGES; // which has all of them
 }
 /** Libraries of the system use their memory in system calls that we don't see. But none of those that a Bun program
  *  starts with does so on its own, only when the program calls a function that might. */
 static int is_system_idle(void) {
-  return is_program_known() && images && images->infoArrayCount <= first_images && !has_idle_workers();
+  return is_program_known() && images->infoArrayCount <= first_images && !has_idle_workers();
 }
 
 static int add_mapping(struct memory_map *map, struct range range, const region_info *info, int system) {
@@ -168,10 +170,17 @@ static int add_mapping(struct memory_map *map, struct range range, const region_
   return 1;
 }
 
+static int is_pinned(const struct memory_map *map, struct range range) {
+  for (uint32_t i = 0; i < map->pin_count; i++) {
+    if (map->pins[i].start < range.end && range.start < map->pins[i].end) return 1;
+  }
+  return 0;
+}
 void drop_clean_pages(const struct memory_map *map) {
   const struct mac_memory_map *m = (const struct mac_memory_map *)map;
   for (uint32_t i = 0; i < m->clean_count; i++) {
     const struct clean *c = &m->clean[i];
+    if (is_pinned(map, c->range)) continue; // even for that short time, a system call could fail
     const uint64_t size = c->range.end - c->range.start;
     protect(c->range.start, size, VM_PROT_NONE); // makes the kernel forget where the pages are
     protect(c->range.start, size, (uint32_t)c->protection);
@@ -179,10 +188,15 @@ void drop_clean_pages(const struct memory_map *map) {
 }
 /** What to do with pages. */
 enum fate { STAYS, CAN_BE_READ_AGAIN, CAN_BE_EVICTED };
+static void add_clean(struct mac_memory_map *m, struct range part, vm_prot_t protection) {
+  if (part.start >= part.end) return;
+  struct clean *last = m->clean_count ? &m->clean[m->clean_count - 1] : 0;
+  if (last && last->range.end == part.start && last->protection == protection) last->range.end = part.end;
+  else if (m->clean_count < MAX_CLEAN) m->clean[m->clean_count++] = (struct clean){part, protection};
+}
 static int add_pages(struct mac_memory_map *m, struct range part, const region_info *info, enum fate fate) {
-  if (fate == CAN_BE_READ_AGAIN && part.start < part.end && m->clean_count < MAX_CLEAN)
-    m->clean[m->clean_count++] = (struct clean){part, info->protection};
-  for (uint64_t page = part.start; fate == CAN_BE_EVICTED && page < part.end; page += PAGE) {
+  if (fate == CAN_BE_READ_AGAIN) add_clean(m, part, info->protection);
+  for (uint64_t page = part.start; fate == CAN_BE_EVICTED && m->system_idle && page < part.end; page += PAGE) {
     if (!add_mapping(&m->map, (struct range){page, page + PAGE}, info, 1)) return 0;
   }
   return 1;
@@ -218,13 +232,12 @@ static int add_gap(struct mac_memory_map *m, struct range gap, const region_info
   static struct range known[MAX_KNOWN];
   static uint32_t known_count;
   if (gap.start >= gap.end || !info->external_pager) return 1;
-  for (uint32_t i = 0; i < known_count; i++) {
+  for (uint32_t i = 0; i < known_count && m->system_idle; i++) {
     if (known[i].start == gap.start && known[i].end == gap.end) return add_pages(m, gap, info, CAN_BE_READ_AGAIN);
   }
-  uint32_t before = m->clean_count;
   if (!add_part(m, gap, info, 0)) return 0;
-  const struct range *found = &m->clean[before].range;
-  int whole = m->clean_count == before + 1 && found->start == gap.start && found->end == gap.end;
+  const struct range last = m->clean_count ? m->clean[m->clean_count - 1].range : (struct range){0, 0};
+  int whole = last.start <= gap.start && last.end == gap.end;
   if (whole && gap.end - gap.start >= LARGE * PAGE && known_count < MAX_KNOWN) known[known_count++] = gap;
   return 1;
 }
@@ -274,27 +287,29 @@ static int add_system_region(struct mac_memory_map *m, struct range range, const
     return add_pages(m, range, info, CAN_BE_READ_AGAIN);
   if (is_of_system(info)) return add_shared(m, range, info);
   if (!(info->max_protection & VM_PROT_WRITE)) return 1;
-  if (info->user_tag == VM_MEMORY_STACK) return !can_evict_stacks() || add_mapping(&m->map, range, info, 1);
-  if (is_malloc(info->user_tag) || is_plain_memory(m, range, info)) return add_mapping(&m->map, range, info, 1);
+  if (info->user_tag == VM_MEMORY_STACK)
+    return !m->system_idle || !can_evict_stacks() || add_mapping(&m->map, range, info, 1);
+  if (is_malloc(info->user_tag) || is_plain_memory(m, range, info))
+    return !m->system_idle || add_mapping(&m->map, range, info, 1);
   return add_variables(m, range, info);
 }
-static int add_region(struct mac_memory_map *m, struct range range, const region_info *info, int system_idle) {
+static int add_region(struct mac_memory_map *m, struct range range, const region_info *info, int found) {
   if (info->is_submap || info->user_wired_count || !info->protection || (info->protection & VM_PROT_EXECUTE)) return 1;
   if (is_heap(info->user_tag)) {
     return info->external_pager || info->protection != (VM_PROT_READ | VM_PROT_WRITE) ||
            add_mapping(&m->map, range, info, 0);
   }
-  return !system_idle || add_system_region(m, range, info);
+  return !found || add_system_region(m, range, info);
 }
 int read_mappings(struct memory_map *map) {
   struct mac_memory_map *m = (struct mac_memory_map *)map;
   region_info info;
   mach_vm_size_t size = 0;
-  int system_idle = is_system_idle();
   map->mapping_count = m->clean_count = m->needed.count = m->special.count = m->variables.count = 0;
-  if (system_idle && !find_variables(m)) system_idle = 0;
+  int found = find_variables(m);
+  m->system_idle = found && is_system_idle();
   for (mach_vm_address_t at = 0; (size = next_mapping(&at, &info)); at += size) {
-    if (!add_region(m, (struct range){at, at + size}, &info, system_idle)) return 0;
+    if (!add_region(m, (struct range){at, at + size}, &info, found)) return 0;
   }
   return 1;
 }
