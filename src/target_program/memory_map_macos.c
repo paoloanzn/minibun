@@ -270,7 +270,7 @@ static int add_shared(struct mac_memory_map *m, struct range range, const region
 }
 /** What the libraries of the system use, and what can be read again. */
 static int add_system_region(struct mac_memory_map *m, struct range range, const region_info *info) {
-  if (info->max_protection == VM_PROT_READ && is_from_elsewhere(info))
+  if (!(info->max_protection & VM_PROT_WRITE) && is_from_elsewhere(info))
     return add_pages(m, range, info, CAN_BE_READ_AGAIN);
   if (is_of_system(info)) return add_shared(m, range, info);
   if (!(info->max_protection & VM_PROT_WRITE)) return 1;
