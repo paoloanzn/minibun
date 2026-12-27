@@ -457,8 +457,7 @@ static struct {
 static uint32_t unknown_calls; // that are running
 
 /** For threads of the program. Nobody can put back a page while they have the lock, so the part of their stack that
- *  they are going to need has to be there already. It can't go again, because threads that run our code aren't stopped.
- */
+ *  they are going to need has to be there already. It can't go again: threads that run our code aren't stopped. */
 static void lock_from_program(struct frozen_memory *f) {
   const volatile uint8_t *here = __builtin_frame_address(0);
   if (__atomic_load_n(&f->frozen, __ATOMIC_SEQ_CST)) (void)here[-(ptrdiff_t)PAGE];
