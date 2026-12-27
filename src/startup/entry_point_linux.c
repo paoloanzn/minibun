@@ -41,11 +41,19 @@ extern HIDDEN void minibun_start_thread(uint8_t *stack);
 // NOLINTBEGIN(misc-include-cleaner): these are what <string.h> declares.
 /** There is no libc, but the compiler may call them. */
 void *memcpy(void *to, const void *from, size_t size);
+void *memmove(void *to, const void *from, size_t size);
 void *memset(void *to, int value, size_t size);
 __attribute__((used)) void *memcpy(void *restrict to, const void *restrict from, size_t size) {
   void *result = to;
   __asm__ volatile("rep movsb" : "+D"(to), "+S"(from), "+c"(size) : : "memory");
   return result;
+}
+__attribute__((used)) void *memmove(void *to, const void *from, size_t size) {
+  if ((uint64_t)to - (uint64_t)from >= size) return memcpy(to, from, size);
+  void *last_to = (uint8_t *)to + size - 1; // they overlap, so go backwards
+  const void *last_from = (const uint8_t *)from + size - 1;
+  __asm__ volatile("std; rep movsb; cld" : "+D"(last_to), "+S"(last_from), "+c"(size) : : "memory", "cc");
+  return to;
 }
 __attribute__((used)) void *memset(void *to, int value, size_t size) {
   void *result = to;

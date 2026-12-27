@@ -16,6 +16,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -24,7 +25,7 @@
 
 enum { CALL_NS = 200 }; // estimated cost of looking after one call
 enum { VARIADIC = 8 };  // the first argument after the named ones, which is on the stack
-enum { MAX_NAME = 32 };
+enum { MAX_NAME = 32, LONG_NAME = 80 };
 
 // ---------------------------------------------------------------- what system functions access
 
@@ -102,7 +103,6 @@ static const struct call {
     {"__getdirentries64", 0, {{1, 2, 1}, {3, NONE, 8}}},
     {"tcgetattr", 0, {{1, NONE, 72}}},
     {"tcsetattr", 0, {{2, NONE, 72}}},
-    {"sigaction", 0, {{1, NONE, 16}, {2, NONE, 16}}},
     {"sigprocmask", 0, {{1, NONE, 4}, {2, NONE, 4}}},
     {"pthread_sigmask", 0, {{1, NONE, 4}, {2, NONE, 4}}},
     {"getattrlist", 0, {{0, NONE, TEXT}, {1, NONE, 24}, {2, 3, 1}}},
@@ -110,46 +110,82 @@ static const struct call {
     {"getentropy", 0, {{0, 1, 1}}},
     {"getrusage", 0, {{1, NONE, STATUS}}},
 };
-/** Functions that may access more than that, or change what is mapped. While one is running, nothing is evicted. All
- *  others never have the kernel access memory of the program. */
-static const char others[][MAX_NAME] = {
-    "acl_get_file",
+/** Functions that may access more than that, or change what is mapped. While one is running, nothing is evicted. The
+ *  patcher knows those that never have the kernel access any memory. */
+static const char others[][LONG_NAME] = {
     "CCRandomGenerateBytes",
+    "DNSServiceCreateConnection",
+    "DNSServiceProcessResult",
+    "DNSServiceQueryRecord",
+    "DNSServiceRefDeallocate",
+    "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE3putEc",
+    "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE5flushEv",
+    "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryC1ERS3_",
+    "_ZNSt3__113basic_ostreamIcNS_11char_traitsIcEEE6sentryD1Ev",
+    "_ZNSt3__14__fs10filesystem16__symlink_statusERKNS1_4pathEPNS_10error_codeE",
+    "_ZNSt3__14__fs10filesystem8__statusERKNS1_4pathEPNS_10error_codeE",
+    "_os_signpost_emit_with_name_impl",
+    "acl_get_file",
+    "arc4random_buf",
     "chown",
     "chroot",
     "clonefile",
     "clonefileat",
+    "confstr",
     "connectx",
     "copyfile",
+    "dispatch_release",
+    "dispatch_resume",
+    "dispatch_source_create",
+    "dlclose",
     "execve",
     "execvp",
     "exit",
     "fchmodat",
+    "fclose",
+    "fcopyfile",
+    "fflush",
+    "fgetc",
+    "fgets",
     "fgetxattr",
     "flistxattr",
     "fopen",
     "fopen$DARWIN_EXTSN",
     "fprintf",
+    "fputc",
     "fputs",
     "fread",
     "freopen",
+    "fseek",
     "futimens",
     "fwrite",
     "getaddrinfo",
+    "getc",
     "getcwd",
     "getdelim",
+    "getgrnam_r",
     "getgroups",
     "gethostname",
+    "getifaddrs",
     "getmntinfo",
     "getnameinfo",
     "getpeereid",
+    "getpwnam_r",
+    "getpwuid_r",
     "getrlimit",
+    "getservbyname",
+    "getservbyport",
     "getxattr",
+    "gmtime_r",
+    "if_indextoname",
+    "if_nametoindex",
     "initgroups",
     "lchmod",
     "lchown",
     "linkat",
     "listxattr",
+    "localtime",
+    "localtime_r",
     "lutimes",
     "mach_port_allocate",
     "mach_port_construct",
@@ -160,9 +196,15 @@ static const char others[][MAX_NAME] = {
     "mkdtemp",
     "mkostemp",
     "mkostemps",
+    "mktime",
     "msync",
+    "notify_cancel",
+    "notify_register_file_descriptor",
     "opendir",
     "openpty",
+    "os_log_create",
+    "os_signpost_enabled",
+    "perror",
     "popen",
     "posix_spawn",
     "posix_spawnp",
@@ -173,9 +215,12 @@ static const char others[][MAX_NAME] = {
     "proc_listchildpids",
     "proc_pidinfo",
     "proc_pidpath",
+    "pthread_getname_np",
+    "putchar",
     "puts",
     "pwritev",
     "pwritev$NOCANCEL",
+    "readdir_r",
     "readv",
     "readv$NOCANCEL",
     "realpath$DARWIN_EXTSN",
@@ -188,23 +233,117 @@ static const char others[][MAX_NAME] = {
     "sendmsg_x",
     "setgroups",
     "setitimer",
+    "setlocale",
     "setrlimit",
     "shm_open",
     "shm_unlink",
+    "sigaction",
+    "signal",
     "sigwait",
     "statfs",
     "statvfs",
+    "strerror",
+    "strerror_r",
+    "strftime",
     "symlinkat",
+    "sysconf",
     "sysctl",
     "sysctlbyname",
     "system",
+    "timegm",
     "ttyname_r",
+    "u_getDataVersion",
+    "ubrk_countAvailable",
+    "ubrk_getAvailable",
+    "ubrk_open",
+    "ucal_getCanonicalTimeZoneID",
+    "ucal_getHostTimeZone",
+    "ucal_getKeywordValuesForLocale",
+    "ucal_getTZDataVersion",
+    "ucal_getTimeZoneDisplayName",
+    "ucal_getTimeZoneOffsetFromLocal",
+    "ucal_getTimeZoneTransitionDate",
+    "ucal_open",
+    "ucal_openTimeZoneIDEnumeration",
+    "ucal_openTimeZones",
+    "ucfpos_open",
+    "ucol_countAvailable",
+    "ucol_getAvailable",
+    "ucol_getKeywordValues",
+    "ucol_getKeywordValuesForLocale",
+    "ucol_open",
+    "ucurr_getName",
+    "ucurr_openISOCurrencies",
+    "udat_format",
+    "udat_formatForFields",
+    "udat_open",
+    "udatpg_getBestPatternWithOptions",
+    "udatpg_getFieldDisplayName",
+    "udatpg_getSkeleton",
+    "udatpg_open",
+    "udtitvfmt_open",
+    "udtitvfmt_openResult",
+    "ufieldpositer_open",
+    "uidna_nameToASCII",
+    "uidna_nameToUnicode",
+    "uidna_openUTS46",
+    "uldn_keyValueDisplayName",
+    "uldn_localeDisplayName",
+    "uldn_openForContext",
+    "uldn_regionDisplayName",
+    "uldn_scriptDisplayName",
+    "ulistfmt_openForType",
+    "ulistfmt_openResult",
+    "uloc_addLikelySubtags",
+    "uloc_canonicalize",
+    "uloc_countAvailable",
+    "uloc_forLanguageTag",
+    "uloc_getAvailable",
+    "uloc_getBaseName",
+    "uloc_getCharacterOrientation",
+    "uloc_getCountry",
+    "uloc_getDefault",
+    "uloc_getKeywordValue",
+    "uloc_getLanguage",
+    "uloc_getScript",
+    "uloc_minimizeSubtags",
+    "uloc_openKeywords",
+    "uloc_setDefault",
+    "uloc_setKeywordValue",
+    "uloc_toLanguageTag",
+    "uloc_toUnicodeLocaleType",
+    "ulocdata_getCLDRVersion",
     "uname",
+    "unorm2_getInstance",
+    "unorm2_getNFCInstance",
+    "unorm2_getNFDInstance",
+    "unorm2_getNFKCInstance",
+    "unorm2_getNFKDInstance",
+    "unum_open",
+    "unumf_openForSkeletonAndLocale",
+    "unumf_openResult",
+    "unumrf_openForSkeletonWithCollapseAndIdentityFallback",
+    "unumrf_openResult",
+    "unumsys_getName",
+    "unumsys_isAlgorithmic",
+    "unumsys_open",
+    "unumsys_openAvailableNames",
+    "unumsys_openByName",
+    "uplrules_getKeywords",
+    "uplrules_openForType",
+    "uplrules_selectForRange",
+    "uplrules_selectFormatted",
+    "ureldatefmt_open",
+    "ureldatefmt_openResult",
+    "ures_getByKey",
+    "ures_open",
     "utimensat",
     "utimes",
     "vfprintf",
+    "vfscanf",
     "vm_inherit",
     "vprintf",
+    "vscanf",
     "writev",
     "writev$NOCANCEL",
 };
@@ -244,6 +383,9 @@ static int uses_no_memory(int call) {
   default:
     return 0;
   }
+}
+int uses_hidden_memory(int call) {
+  return call == SYS_workq_kernreturn || call == SYS_kevent_qos || call == SYS_kevent_id;
 }
 int is_after_system_call(uint64_t instruction) {
   const uint32_t supervisor_call = 0xd4001001; // svc #0x80
@@ -314,16 +456,23 @@ static struct {
 } functions[FUNCTIONS];
 static uint32_t unknown_calls; // that are running
 
+/** For threads of the program. Nobody can put back a page while they have the lock, so the part of their stack that
+ *  they are going to need has to be there already. It can't go again: threads that run our code aren't stopped. */
+static void lock_from_program(struct frozen_memory *f) {
+  const volatile uint8_t *here = __builtin_frame_address(0);
+  if (__atomic_load_n(&f->frozen, __ATOMIC_SEQ_CST)) (void)here[-(ptrdiff_t)PAGE];
+  take_lock_urgently(&f->lock);
+}
 int is_in_unknown_call(void) { return __atomic_load_n(&unknown_calls, __ATOMIC_SEQ_CST) != 0; }
-static void begin_unknown_call(void) {
+void begin_unknown_call(void) {
   struct frozen_memory *f = frozen_memory();
   __atomic_fetch_add(&unknown_calls, 1, __ATOMIC_SEQ_CST);
   if (!__atomic_load_n(&f->frozen, __ATOMIC_SEQ_CST)) return;
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   wake(f);
   release_lock(&f->lock);
 }
-static void end_unknown_call(void) { __atomic_fetch_sub(&unknown_calls, 1, __ATOMIC_SEQ_CST); }
+void end_unknown_call(void) { __atomic_fetch_sub(&unknown_calls, 1, __ATOMIC_SEQ_CST); }
 
 struct next {
   uint64_t function;
@@ -342,7 +491,7 @@ struct next before_call(uint32_t index, const uint64_t *registers, const uint64_
   uint64_t arguments[VARIADIC + 1];
   memcpy(arguments, registers, VARIADIC * sizeof *arguments);
   arguments[VARIADIC] = *stack;
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   f->spent_ns += CALL_NS;
   wake_if_expensive(f);
   for (uint32_t i = 0; i < MAX_POINTERS && f->frozen; i++) {
@@ -359,7 +508,7 @@ void after_call(void) { end_unknown_call(); }
 /** Must be called before a change of the program's mappings, and release_lock() after it. */
 static struct lock *lock_mappings(uint64_t start, uint64_t size) {
   struct frozen_memory *f = frozen_memory();
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   if (f->frozen && (is_evicting() || is_frozen_range(f, start, size))) wake(f);
   return &f->lock;
 }
@@ -414,7 +563,7 @@ static int take_advice(struct frozen_memory *f, uint64_t start, uint64_t size, i
 }
 static int our_madvise(void *start, size_t size, int advice) {
   struct frozen_memory *f = frozen_memory();
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   int result = take_advice(f, (uint64_t)start, size, advice) ? madvise(start, size, advice) : 0;
   release_lock(&f->lock);
   return result;
@@ -428,7 +577,7 @@ static int our_posix_madvise(void *start, size_t size, int advice) {
 /** JavaScriptCore stops threads to look at their stacks. If one had our lock, everyone would wait for it forever. */
 static kern_return_t our_thread_suspend(thread_act_t thread) {
   struct frozen_memory *f = frozen_memory();
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   kern_return_t result = thread_suspend(thread);
   release_lock(&f->lock);
   return result;
@@ -467,6 +616,17 @@ void pin_signal_stacks(struct memory_map *map) {
   for (uint32_t i = 0; i < signal_stack_count && i < MAX_SIGNAL_STACKS; i++) {
     if (mapping_at(map, signal_stacks[i].start)) pin(map, signal_stacks[i].start, signal_stacks[i].end);
   }
+}
+extern int kernel_sigaction(int number, const void *action, struct sigaction *old) __asm("___sigaction");
+int handles_signals(void) {
+  const uint32_t crashes = 1U << SIGILL | 1U << SIGTRAP | 1U << SIGABRT | 1U << SIGEMT | 1U << SIGFPE | 1U << SIGBUS |
+                           1U << SIGSEGV | 1U << SIGSYS;
+  for (int i = 1; i < NSIG; i++) {
+    struct sigaction action;
+    if ((crashes >> i & 1) || kernel_sigaction(i, 0, &action)) continue;
+    if (action.sa_handler != SIG_DFL && action.sa_handler != SIG_IGN) return 1;
+  }
+  return 0;
 }
 static int our_sigaltstack(const stack_t *restrict stack, stack_t *restrict old) {
   begin_unknown_call();

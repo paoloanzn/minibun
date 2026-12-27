@@ -1,6 +1,7 @@
 // macOS stops a thread that touches an inaccessible page, and sends a message about it. A thread of ours answers it
 // once the page is back. If the page isn't ours, the system goes on as usual, and sends the program a signal.
 #include "../freezing/page_restoring.h"
+#include "system_calls_macos.h"
 #include "touched_pages.h"
 
 #include <mach/mach.h>
@@ -48,12 +49,16 @@ struct state_answer {
 #pragma pack(pop)
 
 static mach_port_t faults, server;
+static uint64_t server_stack;
 static struct {
   mach_port_t port, answers;
   thread_state_flavor_t flavor;
 } program_handler; // the program's own
 
 int is_our_thread(uint32_t thread) { return thread == server; }
+uint64_t our_stack(void) { return server_stack; }
+void pause_answers(void) { thread_suspend(server); }
+void resume_answers(void) { thread_resume(server); }
 
 kern_return_t our_thread_set_exception_ports(thread_act_t thread, exception_mask_t mask, mach_port_t port,
                                              exception_behavior_t behavior, thread_state_flavor_t flavor) {
@@ -66,7 +71,7 @@ kern_return_t our_thread_set_exception_ports(thread_act_t thread, exception_mask
   return thread_set_exception_ports(thread, mask, port, behavior, flavor);
 }
 /** Asks the program's own handler, and does what the kernel would do with its answer. */
-static kern_return_t ask_program(const struct fault_message *message) {
+static kern_return_t forward(const struct fault_message *message) {
   enum { STATE_MESSAGE = 2406 };
   static struct state_message question;
   static struct state_answer answer;
@@ -92,6 +97,12 @@ static kern_return_t ask_program(const struct fault_message *message) {
     return KERN_FAILURE;
   if (answer.result) return answer.result;
   return thread_set_state(message->thread.name, answer.flavor, answer.state, answer.count);
+}
+static kern_return_t ask_program(const struct fault_message *message) {
+  begin_unknown_call(); // its handler can't wait for us to put a page back, because we wait for the handler
+  kern_return_t result = forward(message);
+  end_unknown_call();
+  return result;
 }
 static kern_return_t handle(const struct fault_message *message) {
   struct frozen_memory *f = frozen_memory();
@@ -146,6 +157,7 @@ void catch_touched_pages(void) {
   pthread_attr_destroy(&attributes);
   if (!failed) {
     server = pthread_mach_thread_np(thread);
+    server_stack = (uint64_t)thread; // the system keeps that at the top
     failed =
         task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS, faults,
                                  (exception_behavior_t)(EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES), THREAD_STATE_NONE);

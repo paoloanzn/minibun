@@ -42,6 +42,10 @@ void set_thread_local_size(uint64_t size) { thread_local_size = size; }
 // ---------------------------------------------------------------- waiting
 
 void wait_while(const int *value, int expected) { CALL4(SYS_futex, value, FUTEX_WAIT_PRIVATE, expected, 0); }
+void wait_for_change(const int *value, int expected, uint64_t at_most_ns) {
+  const struct timespec time = {0, (long)at_most_ns};
+  CALL4(SYS_futex, value, FUTEX_WAIT_PRIVATE, expected, &time);
+}
 void wake_waiter(const int *value) { CALL3(SYS_futex, value, FUTEX_WAKE_PRIVATE, 1); }
 
 static uint64_t clock_ns(int clock) {
@@ -238,6 +242,11 @@ int stop_threads(struct memory_map *map, uint32_t freeze_number) {
   forget_ended_threads(freeze_number);
   return 1;
 }
+int pause_threads(struct memory_map *map) {
+  (void)map;
+  return 0; // we only evict what no one else changes
+}
+void resume_threads(void) {}
 void release_threads(void) {
   for (uint32_t i = 0; i < thread_count; i++) __atomic_store_n(&threads[i].selector, SELECTOR_ALLOW, __ATOMIC_SEQ_CST);
 }
