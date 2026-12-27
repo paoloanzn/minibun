@@ -208,9 +208,22 @@ static int add_part(struct mac_memory_map *m, struct range all, const region_inf
   part.end = all.end;
   return add_pages(m, part, info, fate);
 }
-/** What is between the variables that we know of belongs to others, unless it is as it is in the file. */
+/** What is between the variables that we know of belongs to others, unless it is as it is in the file. Looking at all
+ * of that takes long. But only libraries that are loaded later could change it, and then we leave everything alone. */
 static int add_gap(struct mac_memory_map *m, struct range gap, const region_info *info) {
-  return gap.start >= gap.end || !info->external_pager || add_part(m, gap, info, 0);
+  enum { MAX_KNOWN = 64, LARGE = 32 };
+  static struct range known[MAX_KNOWN];
+  static uint32_t known_count;
+  if (gap.start >= gap.end || !info->external_pager) return 1;
+  for (uint32_t i = 0; i < known_count; i++) {
+    if (known[i].start == gap.start && known[i].end == gap.end) return add_pages(m, gap, info, CAN_BE_READ_AGAIN);
+  }
+  uint32_t before = m->clean_count;
+  if (!add_part(m, gap, info, 0)) return 0;
+  const struct range *found = &m->clean[before].range;
+  int whole = m->clean_count == before + 1 && found->start == gap.start && found->end == gap.end;
+  if (whole && gap.end - gap.start >= LARGE * PAGE && known_count < MAX_KNOWN) known[known_count++] = gap;
+  return 1;
 }
 /** What the region has of the program's and the libraries' variables. */
 static int add_variables(struct mac_memory_map *m, struct range region, const region_info *info) {
