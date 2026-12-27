@@ -11,11 +11,14 @@
 #include "touched_pages.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -455,12 +458,24 @@ static struct {
 } functions[FUNCTIONS];
 static uint32_t unknown_calls; // that are running
 
+/** For threads of the program. Nobody can put back a page while they have the lock. So what they are going to need of
+ *  their stack has to be there already: the page below, and the one at the top where the system keeps what it knows
+ *  about the thread. Neither can go again, because threads that run our code aren't stopped. */
+static void lock_from_program(struct frozen_memory *f) {
+  if (__atomic_load_n(&f->frozen, __ATOMIC_SEQ_CST)) {
+    const volatile uint8_t *here = __builtin_frame_address(0);
+    (void)here[-(ptrdiff_t)PAGE];
+    (void)*(const volatile uint8_t *)pthread_self();
+    (void)*(const volatile int *)&errno;
+  }
+  take_lock_urgently(&f->lock);
+}
 int is_in_unknown_call(void) { return __atomic_load_n(&unknown_calls, __ATOMIC_SEQ_CST) != 0; }
 void begin_unknown_call(void) {
   struct frozen_memory *f = frozen_memory();
   __atomic_fetch_add(&unknown_calls, 1, __ATOMIC_SEQ_CST);
   if (!__atomic_load_n(&f->frozen, __ATOMIC_SEQ_CST)) return;
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   wake(f);
   release_lock(&f->lock);
 }
@@ -483,7 +498,7 @@ struct next before_call(uint32_t index, const uint64_t *registers, const uint64_
   uint64_t arguments[VARIADIC + 1];
   memcpy(arguments, registers, VARIADIC * sizeof *arguments);
   arguments[VARIADIC] = *stack;
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   f->spent_ns += CALL_NS;
   wake_if_expensive(f);
   for (uint32_t i = 0; i < MAX_POINTERS && f->frozen; i++) {
@@ -500,7 +515,7 @@ void after_call(void) { end_unknown_call(); }
 /** Must be called before a change of the program's mappings, and release_lock() after it. */
 static struct lock *lock_mappings(uint64_t start, uint64_t size) {
   struct frozen_memory *f = frozen_memory();
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   if (f->frozen && (is_evicting() || is_frozen_range(f, start, size))) wake(f);
   return &f->lock;
 }
@@ -555,7 +570,7 @@ static int take_advice(struct frozen_memory *f, uint64_t start, uint64_t size, i
 }
 static int our_madvise(void *start, size_t size, int advice) {
   struct frozen_memory *f = frozen_memory();
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   int result = take_advice(f, (uint64_t)start, size, advice) ? madvise(start, size, advice) : 0;
   release_lock(&f->lock);
   return result;
@@ -569,7 +584,7 @@ static int our_posix_madvise(void *start, size_t size, int advice) {
 /** JavaScriptCore stops threads to look at their stacks. If one had our lock, everyone would wait for it forever. */
 static kern_return_t our_thread_suspend(thread_act_t thread) {
   struct frozen_memory *f = frozen_memory();
-  take_lock_urgently(&f->lock);
+  lock_from_program(f);
   kern_return_t result = thread_suspend(thread);
   release_lock(&f->lock);
   return result;
