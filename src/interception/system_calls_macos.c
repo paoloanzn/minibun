@@ -452,7 +452,7 @@ static struct {
 static uint32_t unknown_calls; // that are running
 
 int is_in_unknown_call(void) { return __atomic_load_n(&unknown_calls, __ATOMIC_SEQ_CST) != 0; }
-static void begin_unknown_call(void) {
+void begin_unknown_call(void) {
   struct frozen_memory *f = frozen_memory();
   __atomic_fetch_add(&unknown_calls, 1, __ATOMIC_SEQ_CST);
   if (!__atomic_load_n(&f->frozen, __ATOMIC_SEQ_CST)) return;
@@ -460,7 +460,7 @@ static void begin_unknown_call(void) {
   wake(f);
   release_lock(&f->lock);
 }
-static void end_unknown_call(void) { __atomic_fetch_sub(&unknown_calls, 1, __ATOMIC_SEQ_CST); }
+void end_unknown_call(void) { __atomic_fetch_sub(&unknown_calls, 1, __ATOMIC_SEQ_CST); }
 
 struct next {
   uint64_t function;
