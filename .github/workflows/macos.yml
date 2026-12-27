@@ -26,9 +26,12 @@ jobs:
         run: cmake -S . -B build -G Ninja && cmake --build build
       - name: Test
         run: ctest --test-dir build -j 3 --timeout 60 --output-on-failure
-      - name: Numbers
+      - name: Stress
         if: always()
-        run: for i in 1 2 3 4 5 6 7 8 9 10; do ctest --test-dir build -R '/memory$' -V | grep "idle:\|footprint:" | sed 's/^/@n /'; done
+        run: |
+          bad=0; n=0
+          while [ $SECONDS -lt 540 ]; do n=$((n + 1)); ctest --test-dir build -R "eager$" -j 4 --timeout 60 --output-on-failure > out 2>&1 || { bad=$((bad + 1)); echo "@b round $n"; grep -v " Passed \|Start " out | head -60; }; done
+          echo "@b $bad bad of $n rounds of $(ctest --test-dir build -N -R "eager$" | tail -1)"
   lint:
     runs-on: macos-15
     timeout-minutes: 20
