@@ -32,6 +32,7 @@
 #include <vector>
 #ifdef __APPLE__
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <sys/resource.h>
 #endif
 
@@ -134,6 +135,13 @@ public:
   [[nodiscard]] double footprint_megabytes() const {
     return static_cast<double>(usage().ri_phys_footprint) / kMegabyte;
   }
+  [[nodiscard]] double processor_seconds() const {
+    mach_timebase_info_data_t tick;
+    mach_timebase_info(&tick);
+    const rusage_info_v4 used = usage();
+    constexpr double kNanoseconds = 1e9;
+    return static_cast<double>(used.ri_user_time + used.ri_system_time) * tick.numer / tick.denom / kNanoseconds;
+  }
 #else
   /** What /proc/<id>/status calls VmRSS is only an estimate. This counts. */
   [[nodiscard]] double resident_megabytes() const {
@@ -144,6 +152,17 @@ public:
     double kilobytes = 0;
     check(static_cast<bool>(words >> kilobytes), "it isn't running any more");
     return kilobytes / 1024;
+  }
+  [[nodiscard]] double processor_seconds() const {
+    const std::string stat = read_file("/proc/" + std::to_string(id_) + "/stat");
+    std::istringstream words(stat.substr(stat.rfind(')') + 1)); // the name comes first, and may contain anything
+    std::string word;
+    constexpr int kWordsBefore = 11;
+    for (int i = 0; i < kWordsBefore; i++) words >> word;
+    double user = 0;
+    double system = 0;
+    check(static_cast<bool>(words >> user >> system), "it isn't running any more");
+    return (user + system) / static_cast<double>(sysconf(_SC_CLK_TCK));
   }
 #endif
 
@@ -356,11 +375,15 @@ void test_memory(const Tools &tools) {
   std::cout << "footprint: " << stock.footprint_megabytes() << " MB, patched: " << patched.footprint_megabytes()
             << " MB\n";
 #endif
+  const double busy = patched.processor_seconds(); // for the first time that this file runs
+  std::cout << "processor time: " << stock.processor_seconds() << " s, patched: " << busy << " s\n";
   for (int i = 0; i < 100; i++) {
     const std::string answer = request(static_cast<std::uint16_t>(std::stoi(patched.standard_output())));
     check(answer.ends_with("hello"), "wrong answer: " + answer);
   }
   check(before / after >= kMinRatio, "it uses too much memory");
+  constexpr double kMaxSeconds = 2; // of the seven
+  check(busy <= kMaxSeconds, "it does too much while it is idle");
 }
 
 int run_test(const std::vector<std::string> &arguments) {
