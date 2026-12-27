@@ -11,4 +11,7 @@ int is_after_system_call(uint64_t instruction);
 int find_accesses(int call, const uint64_t *arguments, struct range *found);
 /** Whether a thread is in a system function that may access any memory. */
 int is_in_unknown_call(void);
+/** Between these two, everything is accessible, and nothing is evicted. */
+void begin_unknown_call(void);
+void end_unknown_call(void);
 void pin_signal_stacks(struct memory_map *map);

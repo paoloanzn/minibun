@@ -23,12 +23,13 @@ enum {
   TICK_BUSY_US = 5000,     // how often to look while the program works
   TICK_IDLE_US = 100000,   // and at most how long to wait when it doesn't
   TICK_FROZEN_US = 250000, // and once it is frozen
+  TICK_TOUCHED_US = 5000,  // unless it does something
   QUIET_US = 250000,       // freeze when the program used less than one part in QUIET_SHARE of this time
   QUIET_SHARE = 50,
   CREDIT_SHARE = 20,                   // but spend at most one part in this many of the time on saving memory
   MAX_CREDIT_US = 100000,              // which can be saved up
-  REFREEZE_PAGES = 64 / (PAGE / 4096), // evict what has come back when it is more than this
-  REFREEZE_US = 400000,                // but not more often than this
+  REFREEZE_PAGES = 16 / (PAGE / 4096), // evict what has come back when it is more than this
+  REFREEZE_US = 20000,                 // but not more often than this
 };
 #else
 /** For tests: at every opportunity, whatever it costs. */
@@ -36,6 +37,7 @@ enum {
   TICK_BUSY_US = 2000,
   TICK_IDLE_US = 5000,
   TICK_FROZEN_US = 5000,
+  TICK_TOUCHED_US = 2000,
   QUIET_US = 15000,
   QUIET_SHARE = 2,
   CREDIT_SHARE = 1,
@@ -85,6 +87,7 @@ static void go_to_sleep(struct detector *d, uint64_t now) {
 static void freeze_again(struct detector *d) {
   uint64_t before = cpu_ns();
   freeze();
+  drop_code(); // it costs little on top
   d->credit_ns -= (long)(cpu_ns() - before);
   d->last_freeze = now_ns();
 }
@@ -99,7 +102,7 @@ static void after_waking(struct frozen_memory *f, struct detector *d, uint64_t n
   if (f->archive.area_size && cpu - d->awake_cpu > FORGET_AFTER_US * US) forget_archive();
 }
 static int came_back(const struct frozen_memory *f, const struct detector *d, uint64_t now) {
-  return f->restored_pages > REFREEZE_PAGES && now - d->last_freeze > REFREEZE_US * US;
+  return f->restored_pages > f->tolerable && now - d->last_freeze > REFREEZE_US * US;
 }
 /** Freezing pays off if the program stays quiet for longer than it takes. Nobody knows, but if it has been quiet for
  * that long already, it is likely. Otherwise, a program that waits for something while it starts would be frozen there.
@@ -117,7 +120,7 @@ static void save_memory(struct frozen_memory *f, struct detector *d, uint64_t no
   // Few pages of code come in while it is frozen or does little, so there it costs next to nothing.
   if (frozen || affordable || !busy) trim_code(d, busy ? CODE_GROWTH_PAGES : CODE_IDLE_PAGES);
   if (!affordable || f->hopeless) return;
-  if (frozen && came_back(f, d, now)) freeze_again(d);
+  if (frozen && !busy && came_back(f, d, now)) freeze_again(d);
   if (!frozen && now - d->quiet_since > patience_ns()) go_to_sleep(d, now);
 }
 static long min_signed(long a, long b) { return a < b ? a : b; }
@@ -135,13 +138,23 @@ static void tick(struct frozen_memory *f, struct detector *d) {
   d->last_time = now;
   save_memory(f, d, now, busy);
 }
+/** While it is frozen, there is nothing to do until the program touches something. */
+static void wait_for_tick(struct frozen_memory *f, struct detector *d) {
+  if (d->was_frozen && !__atomic_load_n(&f->touched, __ATOMIC_RELAXED)) {
+    wait_for_change(&f->touched, 0, TICK_FROZEN_US * US);
+    if (!__atomic_load_n(&f->touched, __ATOMIC_RELAXED)) return;
+    d->tick_us = TICK_TOUCHED_US;
+  }
+  sleep_ns(d->tick_us * US);
+}
 noreturn void detect_idle(void) {
   struct frozen_memory *f = frozen_memory();
   struct detector d = {.tick_us = TICK_BUSY_US, .last_cpu = cpu_ns(), .last_time = now_ns()};
+  f->tolerable = REFREEZE_PAGES;
   start_quiet(&d, d.last_time);
   d.credit_ns = (long)(MAX_CREDIT_US * US);
   for (;;) {
-    sleep_ns(d.tick_us * US);
+    wait_for_tick(f, &d);
     tick(f, &d);
   }
 }

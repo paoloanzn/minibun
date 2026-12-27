@@ -28,7 +28,7 @@ constexpr std::string_view kMagic = "minibun1";
 // Up to version 1.2, Bun appends the program to its own executable: after it comes this, and the total file size.
 constexpr std::string_view kTrailer = "\n---- Bun! ----\n";
 constexpr std::uint64_t kPage = 4096;
-constexpr std::uint64_t kDataSize = 0x20000;      // of its variables, which come first (see CMakeLists.txt)
+constexpr std::uint64_t kDataSize = 0x80000;      // of its variables, which come first (see CMakeLists.txt)
 constexpr std::uint64_t kDistance = 16ULL << 20U; // from the program's own memory, which can grow a little
 constexpr std::size_t kHeaderOffset = 16;         // of the header in the runtime image: magic, address, entry point
 
