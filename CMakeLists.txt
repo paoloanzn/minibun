@@ -40,9 +40,9 @@ set(RUNTIME_SOURCES
     src/compression/page_codec.c
     src/freezing/idle_detector.c
     src/freezing/page_eviction.c
-    src/freezing/page_restoring.c
     src/interception/system_calls_${OS}.c
-    src/interception/touched_pages_${OS}.c)
+    src/interception/touched_pages_${OS}.c
+    src/freezing/page_restoring.c) # last, because it has the largest variables
 # ---- The patcher, which contains the above. ${PATCHER} is its name, the rest are definitions for the runtime.
 set(PATCHER_SOURCES src/patcher/command_line.cpp src/patcher/${FORMAT}.cpp)
 if(OS STREQUAL linux)
@@ -53,8 +53,8 @@ file(CONFIGURE OUTPUT ${LAYOUT} @ONLY CONTENT [[
 SECTIONS {
   . = 0;
   .variables (NOLOAD) : { minibun_data = .; *(.bss .bss.* COMMON) }
-  ASSERT(SIZEOF(.variables) <= 0x20000, "kDataSize in src/patcher/elf.cpp is too small")
-  . = 0x20000;
+  ASSERT(SIZEOF(.variables) <= 0x80000, "kDataSize in src/patcher/elf.cpp is too small")
+  . = 0x80000;
   .image : { *(.head) *(.text .text.*) *(.rodata .rodata.*) minibun_image_end = .; }
   .initialized : { *(.data .data.* .got .got.plt) }
   ASSERT(SIZEOF(.initialized) == 0, "variables must start as zeros, and contain no addresses")
@@ -68,7 +68,7 @@ else()
   # A dynamic library, which the patcher takes apart.
   set(LAYOUT "")
   set(FREESTANDING -O2 -fvisibility=hidden -fno-stack-protector -fno-asynchronous-unwind-tables)
-  set(RUNTIME_LINK -dynamiclib -Wl,-fixup_chains)
+  set(RUNTIME_LINK -dynamiclib -Wl,-fixup_chains,-no_data_const)
 endif()
 function(add_patcher PATCHER)
   set(RUNTIME ${PATCHER}-runtime)
