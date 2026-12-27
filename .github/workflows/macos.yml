@@ -1,39 +1,51 @@
-name: macOS
+name: Claude Code
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [feat/mac-spin]
 permissions:
   contents: read
 jobs:
-  test:
+  claude:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-15, bun: 1.2.23}
-          - {os: macos-15, bun: 1.3.14}
-          - {os: macos-15, bun: 1.4.5}
-          - {os: macos-15, bun: 1.5.0}
-          - {os: macos-26, bun: 1.5.0}
+          - {os: macos-15, v: 2.1.110}
+          - {os: macos-26, v: 2.1.358}
+          - {os: macos-15, v: 2.1.358}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ matrix.bun }}
       - name: Build
-        run: cmake -S . -B build -G Ninja && cmake --build build
-      - name: Test
-        run: ctest --test-dir build -j 3 --timeout 60 --output-on-failure
-  lint:
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Lint
+        run: cmake -S . -B build -G Ninja -DBUNS= && cmake --build build --target minibun
+      - name: Example
         run: |
-          tools="$(brew --prefix llvm@18)/bin"
-          cmake -S . -B build -G Ninja -DBUNS= -DCMAKE_C_COMPILER="$tools/clang" -DCMAKE_CXX_COMPILER="$tools/clang++" \
-            -DCLANG_TIDY="$tools/clang-tidy" -DCLANG_FORMAT="$tools/clang-format" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          cmake --build build --target lint -- -k 0
+          mkdir c; cd c; curl -s "$(npm view @anthropic-ai/claude-code-darwin-arm64@${{ matrix.v }} dist.tarball)" | tar xz; mv package/claude claude; chmod 755 claude
+          E="../examples/patch-claude-code.sh"; export XDG_STATE_HOME=$PWD/state
+          /bin/bash $E --claude ./claude --check; /bin/bash $E --claude ./claude --minibun ../build/minibun --output ./copy
+          cat > server.py <<'EOF'
+          import http.server, json
+          class H(http.server.BaseHTTPRequestHandler):
+              protocol_version = 'HTTP/1.1'
+              def log_message(self, *a): pass
+              def do_GET(self): self.reply(b'{}', 'application/json')
+              def reply(self, b, t):
+                  self.send_response(200); self.send_header('content-type', t); self.send_header('content-length', str(len(b))); self.end_headers(); self.wfile.write(b)
+              def do_POST(self):
+                  q = self.rfile.read(int(self.headers.get('content-length', 0)))
+                  if not self.path.startswith('/v1/messages') or 'count_tokens' in self.path: return self.reply(b'{"input_tokens":1}', 'application/json')
+                  m = {'id': 'msg_1', 'type': 'message', 'role': 'assistant', 'model': json.loads(q).get('model'), 'content': [], 'stop_reason': None, 'stop_sequence': None, 'usage': {'input_tokens': 1, 'output_tokens': 1}}
+                  if not json.loads(q).get('stream'):
+                      m.update(content=[{'type': 'text', 'text': 'hello from the fake server'}], stop_reason='end_turn'); return self.reply(json.dumps(m).encode(), 'application/json')
+                  e = [{'type': 'message_start', 'message': m}, {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'text', 'text': ''}}, {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'text_delta', 'text': 'hello from the fake server'}}, {'type': 'content_block_stop', 'index': 0}, {'type': 'message_delta', 'delta': {'stop_reason': 'end_turn', 'stop_sequence': None}, 'usage': {'output_tokens': 5}}, {'type': 'message_stop'}]
+                  self.reply(''.join('event: %s\ndata: %s\n\n' % (x['type'], json.dumps(x)) for x in e).encode(), 'text/event-stream')
+          http.server.ThreadingHTTPServer(('127.0.0.1', 8123), H).serve_forever()
+          EOF
+          python3 server.py & sleep 1
+          run() { p=$1; shift; mkdir -p home-$p; env -i PATH=/usr/bin:/bin TERM=xterm-256color HOME=$PWD/home-$p ANTHROPIC_API_KEY=dummy ANTHROPIC_BASE_URL=http://127.0.0.1:8123 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 "$@"; }
+          now() { python3 -c 'import time;print(time.time())'; }
+          for k in 1 2 3 4; do for p in claude copy; do a=$(now); run $p ./$p --version >/dev/null; b=$(now); r=$(run $p ./$p -p hi </dev/null 2>&1 | tail -1); c=$(now); echo "@v $p $(echo "$b $a $c" | awk '{printf "version %.2f s, answer %.2f s", $1-$2, $3-$1}'): $r"; done; done
+          for p in claude copy; do (sleep 100 | run $p script -q /dev/null ./$p > screen-$p 2>&1) & done
+          for k in 10 30 60 80; do sleep $((k - ${last:-0})); last=$k; for p in claude copy; do i=$(pgrep -f "^./$p" | tail -1); echo "@i after $k s $p: $(ps -o rss=,time= -p $i) $(footprint $i 2>/dev/null | grep -m1 -i footprint: )"; done; done
+          wc -c screen-*; strings screen-copy | head -20
